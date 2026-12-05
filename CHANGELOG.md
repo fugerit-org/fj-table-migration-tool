@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- CLI argument parsing and validation (`TableMigrationCli`) with `-h`/`--help`/`help` usage screen, `-v`/`--version` flag, `-c`/`--config` short alias, and non-zero exit with usage output on missing or invalid CLI arguments
+
 ## [1.0.0] - 2026-12-05
 
 ### Added
@@ -31,5 +35,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Closed managed `ConnectionFactoryCloseable` instances via `try-with-resources` in `TableMigrationService.migrate()` to resolve SonarCloud resource leak (`java:S2095`)
 - Prevented `ORA-00942` when deleting from custom source tables without an explicit `db.source.table` property
 - Normalized `CLOB`/`NCLOB` context SQL types to `VARCHAR`/`NVARCHAR` for shrunk fields to ensure safe `NULL` binding on `VARCHAR` targets
-
 

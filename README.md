@@ -154,6 +154,17 @@ mvn clean package -Poracle
 
 This generates the executable (shaded) JAR at `target/fj-table-migration-tool-1.0.0.jar` (the `ojdbc8` version can be customized with `-Dojdbc8-version=<version>`).
 
+### CLI Help & Version
+
+```bash
+# Display usage, CLI options, and key configuration properties (exits with status 0)
+jbang fj-table-migration-tool@fugerit-org --help
+java -jar target/fj-table-migration-tool-1.0.0.jar -h
+
+# Print tool version (exits with status 0)
+java -jar target/fj-table-migration-tool-1.0.0.jar --version
+```
+
 ### Running the Local H2 In-Memory Demo
 
 Initializes the sample schema ([schema.sql](src/main/resources/sql/schema.sql)) and sample data ([sample-data.sql](src/main/resources/sql/sample-data.sql)), then runs the migration:
@@ -168,7 +179,9 @@ java -jar target/fj-table-migration-tool-1.0.0.jar --init-demo
 # With an external .properties file using ArgUtils --param-file
 java -jar target/fj-table-migration-tool-1.0.0.jar --param-file /path/to/application.properties
 
-# Or using --config
+# Or using -c / --config (Java or JBang)
+jbang fj-table-migration-tool@fugerit-org --config /path/to/application.properties
+java -jar target/fj-table-migration-tool-1.0.0.jar -c /path/to/application.properties
 java -jar target/fj-table-migration-tool-1.0.0.jar --config /path/to/application.properties
 
 # With direct CLI overrides via ArgUtils
