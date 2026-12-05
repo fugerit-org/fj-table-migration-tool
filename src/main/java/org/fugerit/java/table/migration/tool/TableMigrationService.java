@@ -66,31 +66,36 @@ public class TableMigrationService {
 
         try (Connection readConn = openConnectionWithManualCommit();
                 Connection writeConn = openConnectionWithManualCommit();
-                PreparedStatement selectPs = prepareSelectStatement(readConn);
+                PreparedStatement selectPs = readConn.prepareStatement(
+                        config.getSourceQuery(),
+                        ResultSet.TYPE_FORWARD_ONLY,
+                        ResultSet.CONCUR_READ_ONLY);
                 PreparedStatement insertPs = writeConn.prepareStatement(insertSql);
-                PreparedStatement deletePs = writeConn.prepareStatement(MigrationQueries.DELETE_SOURCE_SQL);
-                ResultSet rs = selectPs.executeQuery()) {
+                PreparedStatement deletePs = writeConn.prepareStatement(MigrationQueries.DELETE_SOURCE_SQL)) {
 
-            int[] sourceIndexes = JdbcBindingHelper.resolveColumnIndexes(rs.getMetaData());
-            int currentBatchCount = 0;
-            while (rs.next()) {
-                enqueueRow(rs, sourceIndexes, insertPs, deletePs);
-                currentBatchCount++;
-                if (currentBatchCount >= config.getBatchSize()) {
+            selectPs.setFetchSize(config.getFetchSize());
+            try (ResultSet rs = selectPs.executeQuery()) {
+                int[] sourceIndexes = JdbcBindingHelper.resolveColumnIndexes(rs.getMetaData());
+                int currentBatchCount = 0;
+                while (rs.next()) {
+                    enqueueRow(rs, sourceIndexes, insertPs, deletePs);
+                    currentBatchCount++;
+                    if (currentBatchCount >= config.getBatchSize()) {
+                        executeAndCommitBatch(writeConn, insertPs, deletePs, currentBatchCount, committedBatches + 1);
+                        migratedRecords += currentBatchCount;
+                        committedBatches++;
+                        currentBatchCount = 0;
+                        nextProgressThreshold = logProgressIfNeeded(migratedRecords, committedBatches, startNanos,
+                                nextProgressThreshold);
+                    }
+                }
+
+                if (currentBatchCount > 0) {
                     executeAndCommitBatch(writeConn, insertPs, deletePs, currentBatchCount, committedBatches + 1);
                     migratedRecords += currentBatchCount;
                     committedBatches++;
-                    currentBatchCount = 0;
-                    nextProgressThreshold = logProgressIfNeeded(migratedRecords, committedBatches, startNanos,
-                            nextProgressThreshold);
+                    logProgressIfNeeded(migratedRecords, committedBatches, startNanos, nextProgressThreshold);
                 }
-            }
-
-            if (currentBatchCount > 0) {
-                executeAndCommitBatch(writeConn, insertPs, deletePs, currentBatchCount, committedBatches + 1);
-                migratedRecords += currentBatchCount;
-                committedBatches++;
-                logProgressIfNeeded(migratedRecords, committedBatches, startNanos, nextProgressThreshold);
             }
         }
 
@@ -121,15 +126,6 @@ public class TableMigrationService {
             closeQuietly(conn, ex);
             throw ex;
         }
-    }
-
-    private PreparedStatement prepareSelectStatement(Connection readConn) throws SQLException {
-        PreparedStatement selectPs = readConn.prepareStatement(
-                config.getSourceQuery(),
-                ResultSet.TYPE_FORWARD_ONLY,
-                ResultSet.CONCUR_READ_ONLY);
-        selectPs.setFetchSize(config.getFetchSize());
-        return selectPs;
     }
 
     private void enqueueRow(ResultSet rs, int[] sourceIndexes, PreparedStatement insertPs, PreparedStatement deletePs)
