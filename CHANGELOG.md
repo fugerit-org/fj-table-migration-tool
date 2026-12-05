@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-06
+
 ### Added
 
 - CLI argument parsing and validation (`TableMigrationCli`) with `-h`/`--help`/`help` usage screen, `-v`/`--version` flag, `-c`/`--config` short alias, and non-zero exit with usage output on missing or invalid CLI arguments
