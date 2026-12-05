@@ -14,8 +14,9 @@ import org.fugerit.java.core.db.connect.ConnectionFactoryImpl;
 import org.fugerit.java.core.db.dao.DAOException;
 
 /**
- * Immutable configuration holding Fugerit {@link ConnectionFactory} parameters,
- * custom source query, target table name, and batching settings.
+ * Immutable configuration holding Fugerit {@link ConnectionFactory} parameters for source and
+ * optional destination data sources, custom source query, target table name, deletion key,
+ * and batching settings.
  */
 public final class MigrationConfig {
 
@@ -27,8 +28,18 @@ public final class MigrationConfig {
     public static final String PROP_DB_USERNAME = "db.username";
     public static final String PROP_DB_PASSWORD = "db.password";
     public static final String PROP_DB_DRIVER = "db.driver";
+    public static final String PROP_DEST_CF_MODE = "db.dest.cf.mode";
+    public static final String PROP_DEST_DB_URL = "db.dest.url";
+    public static final String PROP_DEST_DB_USERNAME = "db.dest.username";
+    public static final String PROP_DEST_DB_PASSWORD = "db.dest.password";
+    public static final String PROP_DEST_DB_DRIVER = "db.dest.driver";
+    public static final String PROP_DEST_DS_NAME = "db.dest.ds.name";
+    public static final String PROP_DEST_POOLED = "db.dest.pooled";
     public static final String PROP_SOURCE_QUERY = "db.source.query";
+    public static final String PROP_SOURCE_TABLE = "db.source.table";
     public static final String PROP_TARGET_TABLE = "db.target.table";
+    public static final String PROP_DELETE_KEY = "db.delete.key";
+    public static final String PROP_DELETE_ENABLED = "db.delete.enabled";
     public static final String PROP_BATCH_SIZE = "db.batch.size";
     public static final String PROP_FETCH_SIZE = "db.fetch.size";
 
@@ -37,38 +48,31 @@ public final class MigrationConfig {
     public static final String DEFAULT_USERNAME = "sa";
     public static final String DEFAULT_DRIVER = "org.h2.Driver";
     public static final String DEFAULT_SOURCE_QUERY = MigrationQueries.SELECT_SOURCE_SQL;
+    public static final String DEFAULT_SOURCE_TABLE = MigrationQueries.TABLE_SOURCE;
     public static final String DEFAULT_TARGET_TABLE = MigrationQueries.TABLE_HISTORY;
+    public static final String DEFAULT_DELETE_KEY = MigrationQueries.DEFAULT_DELETE_KEY;
+    public static final boolean DEFAULT_DELETE_ENABLED = true;
     public static final int DEFAULT_BATCH_SIZE = 500;
     public static final int DEFAULT_FETCH_SIZE = 500;
 
-    private final String cfMode;
-    private final String jdbcUrl;
-    private final String username;
-    private final String password;
-    private final String driverClassName;
-    private final String dataSourceName;
-    private final String pooled;
+    private final DataSourceConfig sourceDataSource;
+    private final DataSourceConfig destinationDataSource;
     private final String sourceQuery;
+    private final String sourceTable;
     private final String targetTable;
+    private final String deleteKey;
+    private final boolean deleteEnabled;
     private final int batchSize;
     private final int fetchSize;
 
     private MigrationConfig(Builder builder) {
-        this.cfMode = requireNonEmpty(builder.cfMode, "cfMode");
-        this.dataSourceName = normalizeOptional(builder.dataSourceName);
-        this.pooled = normalizeOptional(builder.pooled);
-        if (ConnectionFactoryImpl.PROP_CF_MODE_DC.equalsIgnoreCase(this.cfMode)) {
-            this.jdbcUrl = requireNonEmpty(builder.jdbcUrl, "jdbcUrl");
-            this.driverClassName = requireNonEmpty(builder.driverClassName, "driverClassName");
-        } else {
-            this.jdbcUrl = normalizeOptional(builder.jdbcUrl);
-            this.driverClassName = normalizeOptional(builder.driverClassName);
-            requireNonEmpty(this.dataSourceName, "dataSourceName");
-        }
-        this.username = Objects.requireNonNull(builder.username, "username must not be null");
-        this.password = Objects.requireNonNull(builder.password, "password must not be null");
+        this.sourceDataSource = builder.buildSourceDataSource();
+        this.destinationDataSource = builder.destinationDataSource;
         this.sourceQuery = validateSourceQuery(builder.sourceQuery);
+        this.sourceTable = MigrationQueries.validateTableName(builder.sourceTable);
         this.targetTable = MigrationQueries.validateTableName(builder.targetTable);
+        this.deleteKey = MigrationQueries.validateColumnName(resolveDeleteKey(builder.deleteKey));
+        this.deleteEnabled = builder.deleteEnabled;
         this.batchSize = requirePositive(builder.batchSize, "batchSize");
         this.fetchSize = requirePositive(builder.fetchSize, "fetchSize");
     }
@@ -117,6 +121,132 @@ public final class MigrationConfig {
     }
 
     public static MigrationConfig fromProperties(Properties base, Properties overrides) {
+        DataSourceConfig source = resolveSourceDataSource(base, overrides);
+        DataSourceConfig destination = resolveDestinationDataSource(base, overrides, source);
+        String query = resolveString(base, overrides, PROP_SOURCE_QUERY, DEFAULT_SOURCE_QUERY);
+        String sourceTbl = resolveString(base, overrides, PROP_SOURCE_TABLE, DEFAULT_SOURCE_TABLE);
+        String targetTbl = resolveString(base, overrides, PROP_TARGET_TABLE, DEFAULT_TARGET_TABLE);
+        String delKey = resolveString(base, overrides, PROP_DELETE_KEY, DEFAULT_DELETE_KEY);
+        boolean delEnabled = resolveBoolean(base, overrides, PROP_DELETE_ENABLED, DEFAULT_DELETE_ENABLED);
+        int batch = resolveInt(base, overrides, PROP_BATCH_SIZE, DEFAULT_BATCH_SIZE);
+        int fetch = resolveInt(base, overrides, PROP_FETCH_SIZE, DEFAULT_FETCH_SIZE);
+        return builder()
+                .sourceDataSource(source)
+                .destinationDataSource(destination)
+                .sourceQuery(query)
+                .sourceTable(sourceTbl)
+                .targetTable(targetTbl)
+                .deleteKey(delKey)
+                .deleteEnabled(delEnabled)
+                .batchSize(batch)
+                .fetchSize(fetch)
+                .build();
+    }
+
+    /**
+     * Converts the source datasource configuration into the {@link Properties} format expected by
+     * {@link ConnectionFactoryImpl#newInstance(Properties)}.
+     */
+    public Properties toConnectionFactoryProperties() {
+        return sourceDataSource.toConnectionFactoryProperties();
+    }
+
+    /**
+     * Converts the destination datasource configuration (or source if not separately configured)
+     * into the {@link Properties} format expected by {@link ConnectionFactoryImpl#newInstance(Properties)}.
+     */
+    public Properties toDestinationConnectionFactoryProperties() {
+        return effectiveDestinationDataSource().toConnectionFactoryProperties();
+    }
+
+    /**
+     * Creates a closeable Fugerit {@link ConnectionFactoryCloseable} for the source datasource.
+     */
+    public ConnectionFactoryCloseable createConnectionFactory() throws DAOException {
+        return sourceDataSource.createConnectionFactory();
+    }
+
+    /**
+     * Creates a closeable Fugerit {@link ConnectionFactoryCloseable} for the destination datasource,
+     * falling back to the source datasource configuration if no distinct destination was configured.
+     */
+    public ConnectionFactoryCloseable createDestinationConnectionFactory() throws DAOException {
+        return effectiveDestinationDataSource().createConnectionFactory();
+    }
+
+    public boolean hasDestinationDataSource() {
+        return destinationDataSource != null;
+    }
+
+    public DataSourceConfig getSourceDataSource() {
+        return sourceDataSource;
+    }
+
+    public DataSourceConfig getDestinationDataSource() {
+        return destinationDataSource;
+    }
+
+    public String getCfMode() {
+        return sourceDataSource.getCfMode();
+    }
+
+    public String getJdbcUrl() {
+        return sourceDataSource.getJdbcUrl();
+    }
+
+    public String getUsername() {
+        return sourceDataSource.getUsername();
+    }
+
+    public String getPassword() {
+        return sourceDataSource.getPassword();
+    }
+
+    public String getDriverClassName() {
+        return sourceDataSource.getDriverClassName();
+    }
+
+    public String getDataSourceName() {
+        return sourceDataSource.getDataSourceName();
+    }
+
+    public String getPooled() {
+        return sourceDataSource.getPooled();
+    }
+
+    public String getSourceQuery() {
+        return sourceQuery;
+    }
+
+    public String getSourceTable() {
+        return sourceTable;
+    }
+
+    public String getTargetTable() {
+        return targetTable;
+    }
+
+    public String getDeleteKey() {
+        return deleteKey;
+    }
+
+    public boolean isDeleteEnabled() {
+        return deleteEnabled;
+    }
+
+    public int getBatchSize() {
+        return batchSize;
+    }
+
+    public int getFetchSize() {
+        return fetchSize;
+    }
+
+    private DataSourceConfig effectiveDestinationDataSource() {
+        return destinationDataSource != null ? destinationDataSource : sourceDataSource;
+    }
+
+    private static DataSourceConfig resolveSourceDataSource(Properties base, Properties overrides) {
         String mode = resolveString(base, overrides, ConnectionFactoryImpl.PROP_CF_MODE, DEFAULT_CF_MODE);
         String url = resolveWithAlias(base, overrides, ConnectionFactoryImpl.PROP_CF_MODE_DC_URL, PROP_DB_URL,
                 DEFAULT_H2_URL);
@@ -128,11 +258,7 @@ public final class MigrationConfig {
                 DEFAULT_DRIVER);
         String dsName = resolveString(base, overrides, ConnectionFactoryImpl.PROP_CF_MODE_DS_NAME, null);
         String extPooled = resolveString(base, overrides, ConnectionFactoryImpl.PROP_CF_EXT_POOLED, null);
-        String query = resolveString(base, overrides, PROP_SOURCE_QUERY, DEFAULT_SOURCE_QUERY);
-        String target = resolveString(base, overrides, PROP_TARGET_TABLE, DEFAULT_TARGET_TABLE);
-        int batch = resolveInt(base, overrides, PROP_BATCH_SIZE, DEFAULT_BATCH_SIZE);
-        int fetch = resolveInt(base, overrides, PROP_FETCH_SIZE, DEFAULT_FETCH_SIZE);
-        return builder()
+        return DataSourceConfig.builder()
                 .cfMode(mode)
                 .jdbcUrl(url)
                 .username(user)
@@ -140,83 +266,32 @@ public final class MigrationConfig {
                 .driverClassName(driver)
                 .dataSourceName(dsName)
                 .pooled(extPooled)
-                .sourceQuery(query)
-                .targetTable(target)
-                .batchSize(batch)
-                .fetchSize(fetch)
                 .build();
     }
 
-    /**
-     * Converts this configuration into the {@link Properties} format expected by
-     * {@link ConnectionFactoryImpl#newInstance(Properties)}.
-     */
-    public Properties toConnectionFactoryProperties() {
-        Properties props = new Properties();
-        props.setProperty(ConnectionFactoryImpl.PROP_CF_MODE, cfMode);
-        if (ConnectionFactoryImpl.PROP_CF_MODE_DC.equalsIgnoreCase(cfMode)) {
-            props.setProperty(ConnectionFactoryImpl.PROP_CF_MODE_DC_DRV, driverClassName);
-            props.setProperty(ConnectionFactoryImpl.PROP_CF_MODE_DC_URL, jdbcUrl);
-            props.setProperty(ConnectionFactoryImpl.PROP_CF_MODE_DC_USR, username);
-            props.setProperty(ConnectionFactoryImpl.PROP_CF_MODE_DC_PWD, password);
-            if (pooled != null) {
-                props.setProperty(ConnectionFactoryImpl.PROP_CF_EXT_POOLED, pooled);
-            }
-        } else if (dataSourceName != null) {
-            props.setProperty(ConnectionFactoryImpl.PROP_CF_MODE_DS_NAME, dataSourceName);
+    private static DataSourceConfig resolveDestinationDataSource(Properties base, Properties overrides,
+            DataSourceConfig source) {
+        String destMode = DataSourceConfig.normalizeOptional(resolveString(base, overrides, PROP_DEST_CF_MODE, null));
+        String destUrl = DataSourceConfig.normalizeOptional(resolveString(base, overrides, PROP_DEST_DB_URL, null));
+        String destDsName = DataSourceConfig.normalizeOptional(resolveString(base, overrides, PROP_DEST_DS_NAME, null));
+        if (destMode == null && destUrl == null && destDsName == null) {
+            return null;
         }
-        return props;
-    }
-
-    /**
-     * Creates a closeable Fugerit {@link ConnectionFactoryCloseable} initialized from this configuration.
-     */
-    public ConnectionFactoryCloseable createConnectionFactory() throws DAOException {
-        return ConnectionFactoryImpl.wrap(ConnectionFactoryImpl.newInstance(toConnectionFactoryProperties()));
-    }
-
-    public String getCfMode() {
-        return cfMode;
-    }
-
-    public String getJdbcUrl() {
-        return jdbcUrl;
-    }
-
-    public String getUsername() {
-        return username;
-    }
-
-    public String getPassword() {
-        return password;
-    }
-
-    public String getDriverClassName() {
-        return driverClassName;
-    }
-
-    public String getDataSourceName() {
-        return dataSourceName;
-    }
-
-    public String getPooled() {
-        return pooled;
-    }
-
-    public String getSourceQuery() {
-        return sourceQuery;
-    }
-
-    public String getTargetTable() {
-        return targetTable;
-    }
-
-    public int getBatchSize() {
-        return batchSize;
-    }
-
-    public int getFetchSize() {
-        return fetchSize;
+        String mode = destMode != null ? destMode : DEFAULT_CF_MODE;
+        String driver = resolveString(base, overrides, PROP_DEST_DB_DRIVER,
+                source.getDriverClassName() != null ? source.getDriverClassName() : DEFAULT_DRIVER);
+        String user = resolveString(base, overrides, PROP_DEST_DB_USERNAME, source.getUsername());
+        String pass = resolveString(base, overrides, PROP_DEST_DB_PASSWORD, source.getPassword());
+        String pooled = resolveString(base, overrides, PROP_DEST_POOLED, null);
+        return DataSourceConfig.builder()
+                .cfMode(mode)
+                .jdbcUrl(destUrl)
+                .username(user)
+                .password(pass)
+                .driverClassName(driver)
+                .dataSourceName(destDsName)
+                .pooled(pooled)
+                .build();
     }
 
     private static Properties mergeProperties(Properties baseOverrides, Properties topOverrides) {
@@ -242,7 +317,7 @@ public final class MigrationConfig {
         if (props == null) {
             return null;
         }
-        return normalizeOptional(props.getProperty(key));
+        return DataSourceConfig.normalizeOptional(props.getProperty(key));
     }
 
     private static String firstNonEmpty(String... values) {
@@ -304,22 +379,23 @@ public final class MigrationConfig {
         return Integer.parseInt(raw.trim());
     }
 
-    private static String normalizeOptional(String value) {
-        if (value == null || value.trim().isEmpty()) {
-            return null;
+    private static boolean resolveBoolean(Properties base, Properties overrides, String key, boolean defaultValue) {
+        String raw = resolveString(base, overrides, key, null);
+        if (raw == null || raw.trim().isEmpty()) {
+            return defaultValue;
         }
-        return value.trim();
+        return Boolean.parseBoolean(raw.trim());
     }
 
-    private static String requireNonEmpty(String value, String name) {
-        if (value == null || value.trim().isEmpty()) {
-            throw new IllegalArgumentException(name + " must not be null or empty");
+    private static String resolveDeleteKey(String deleteKey) {
+        if (deleteKey == null || deleteKey.trim().isEmpty()) {
+            return DEFAULT_DELETE_KEY;
         }
-        return value.trim();
+        return deleteKey.trim();
     }
 
     private static String validateSourceQuery(String query) {
-        String normalized = requireNonEmpty(query, "sourceQuery");
+        String normalized = DataSourceConfig.requireNonEmpty(query, "sourceQuery");
         String upper = normalized.toUpperCase(Locale.ROOT);
         if (!upper.startsWith("SELECT ") && !upper.startsWith("SELECT\t") && !upper.startsWith("SELECT\n")
                 && !upper.startsWith("WITH ")) {
@@ -337,6 +413,8 @@ public final class MigrationConfig {
 
     public static final class Builder {
 
+        private DataSourceConfig sourceDataSource;
+        private DataSourceConfig destinationDataSource;
         private String cfMode = DEFAULT_CF_MODE;
         private String jdbcUrl = DEFAULT_H2_URL;
         private String username = DEFAULT_USERNAME;
@@ -345,44 +423,64 @@ public final class MigrationConfig {
         private String dataSourceName;
         private String pooled;
         private String sourceQuery = DEFAULT_SOURCE_QUERY;
+        private String sourceTable = DEFAULT_SOURCE_TABLE;
         private String targetTable = DEFAULT_TARGET_TABLE;
+        private String deleteKey = DEFAULT_DELETE_KEY;
+        private boolean deleteEnabled = DEFAULT_DELETE_ENABLED;
         private int batchSize = DEFAULT_BATCH_SIZE;
         private int fetchSize = DEFAULT_FETCH_SIZE;
 
         private Builder() {
         }
 
+        public Builder sourceDataSource(DataSourceConfig sourceDataSource) {
+            this.sourceDataSource = Objects.requireNonNull(sourceDataSource, "sourceDataSource must not be null");
+            return this;
+        }
+
+        public Builder destinationDataSource(DataSourceConfig destinationDataSource) {
+            this.destinationDataSource = destinationDataSource;
+            return this;
+        }
+
         public Builder cfMode(String cfMode) {
+            this.sourceDataSource = null;
             this.cfMode = cfMode;
             return this;
         }
 
         public Builder jdbcUrl(String jdbcUrl) {
+            this.sourceDataSource = null;
             this.jdbcUrl = jdbcUrl;
             return this;
         }
 
         public Builder username(String username) {
+            this.sourceDataSource = null;
             this.username = username;
             return this;
         }
 
         public Builder password(String password) {
+            this.sourceDataSource = null;
             this.password = password;
             return this;
         }
 
         public Builder driverClassName(String driverClassName) {
+            this.sourceDataSource = null;
             this.driverClassName = driverClassName;
             return this;
         }
 
         public Builder dataSourceName(String dataSourceName) {
+            this.sourceDataSource = null;
             this.dataSourceName = dataSourceName;
             return this;
         }
 
         public Builder pooled(String pooled) {
+            this.sourceDataSource = null;
             this.pooled = pooled;
             return this;
         }
@@ -392,8 +490,23 @@ public final class MigrationConfig {
             return this;
         }
 
+        public Builder sourceTable(String sourceTable) {
+            this.sourceTable = sourceTable;
+            return this;
+        }
+
         public Builder targetTable(String targetTable) {
             this.targetTable = targetTable;
+            return this;
+        }
+
+        public Builder deleteKey(String deleteKey) {
+            this.deleteKey = deleteKey;
+            return this;
+        }
+
+        public Builder deleteEnabled(boolean deleteEnabled) {
+            this.deleteEnabled = deleteEnabled;
             return this;
         }
 
@@ -409,6 +522,21 @@ public final class MigrationConfig {
 
         public MigrationConfig build() {
             return new MigrationConfig(this);
+        }
+
+        private DataSourceConfig buildSourceDataSource() {
+            if (sourceDataSource != null) {
+                return sourceDataSource;
+            }
+            return DataSourceConfig.builder()
+                    .cfMode(cfMode)
+                    .jdbcUrl(jdbcUrl)
+                    .username(username)
+                    .password(password)
+                    .driverClassName(driverClassName)
+                    .dataSourceName(dataSourceName)
+                    .pooled(pooled)
+                    .build();
         }
 
     }

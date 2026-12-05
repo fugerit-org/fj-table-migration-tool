@@ -26,6 +26,12 @@ import org.fugerit.java.core.db.connect.ConnectionFactory;
 import org.fugerit.java.core.db.connect.ConnectionFactoryCloseable;
 import org.fugerit.java.core.db.connect.ConnectionFactoryImpl;
 import org.fugerit.java.core.db.dao.DAOException;
+import org.fugerit.java.table.migration.tool.pipeline.DeleteSourceRecordFilter;
+import org.fugerit.java.table.migration.tool.pipeline.JdbcBatchRecordWriter;
+import org.fugerit.java.table.migration.tool.pipeline.RecordFilter;
+import org.fugerit.java.table.migration.tool.pipeline.RecordPipeline;
+import org.fugerit.java.table.migration.tool.pipeline.RecordStatus;
+import org.fugerit.java.table.migration.tool.pipeline.RecordTransformer;
 import org.junit.jupiter.api.Test;
 
 class TableMigrationServiceTest {
@@ -122,6 +128,218 @@ class TableMigrationServiceTest {
                 assertNull(rs.getString(MigrationQueries.COL_SERVICE_VERSION));
                 assertNull(rs.getObject(MigrationQueries.COL_OPERATION_TYPE_ID));
             }
+        }
+    }
+
+    @Test
+    void shouldMigrateBetweenDistinctSourceAndDestinationDataSources() throws Exception {
+        MigrationConfig sourceConfig = newIsolatedConfig(2, 2);
+        MigrationConfig destConfig = newIsolatedConfig(2, 2);
+        try (ConnectionFactoryCloseable sourceCf = createH2ConnectionFactory(sourceConfig);
+                ConnectionFactoryCloseable destCf = createH2ConnectionFactory(destConfig)) {
+            SqlScriptRunner.executeClasspathScript(sourceCf, TableMigrationApp.SCHEMA_SCRIPT);
+            SqlScriptRunner.executeClasspathScript(sourceCf, TableMigrationApp.SAMPLE_DATA_SCRIPT);
+            SqlScriptRunner.executeClasspathScript(destCf, TableMigrationApp.SCHEMA_SCRIPT);
+
+            TableMigrationService service = new TableMigrationService(sourceConfig, sourceCf, destCf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(3L, result.getMigratedRecords());
+            assertEquals(2L, result.getCommittedBatches());
+            assertEquals(0L, countRows(sourceCf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(0L, countRows(sourceCf, MigrationQueries.TABLE_HISTORY));
+            assertEquals(3L, countRows(destCf, MigrationQueries.TABLE_HISTORY));
+            assertEquals(0L, countRows(destCf, MigrationQueries.TABLE_SOURCE));
+        }
+    }
+
+    @Test
+    void shouldDefaultDestinationToSourceWhenDestinationFactoryIsNull() throws Exception {
+        MigrationConfig config = newIsolatedConfig(500, 500);
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SCHEMA_SCRIPT);
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SAMPLE_DATA_SCRIPT);
+
+            TableMigrationService service = new TableMigrationService(config, cf, null);
+            MigrationResult result = service.migrate();
+
+            assertEquals(3L, result.getMigratedRecords());
+            assertEquals(1L, result.getCommittedBatches());
+            assertEquals(0L, countRows(cf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(3L, countRows(cf, MigrationQueries.TABLE_HISTORY));
+        }
+    }
+
+    @Test
+    void shouldApplyCustomFilterAndTransformerInMigrationPipeline() throws Exception {
+        MigrationConfig sourceConfig = newIsolatedConfig(2, 2);
+        MigrationConfig destConfig = newIsolatedConfig(2, 2);
+        try (ConnectionFactoryCloseable sourceCf = createH2ConnectionFactory(sourceConfig);
+                ConnectionFactoryCloseable destCf = createH2ConnectionFactory(destConfig)) {
+            SqlScriptRunner.executeClasspathScript(sourceCf, TableMigrationApp.SCHEMA_SCRIPT);
+            SqlScriptRunner.executeClasspathScript(sourceCf, TableMigrationApp.SAMPLE_DATA_SCRIPT);
+            SqlScriptRunner.executeClasspathScript(destCf, TableMigrationApp.SCHEMA_SCRIPT);
+
+            RecordFilter onlyHttp200 = (record, ctx, chain) -> {
+                Integer status = (Integer) record.get("HTTP_STATUS");
+                if (status == null || status != 200) {
+                    return RecordStatus.SKIPPED;
+                }
+                return chain.proceed(record, ctx);
+            };
+            RecordTransformer annotateTransformer = (record, ctx) -> record
+                    .withColumn("ARCHIVE_MODE", 9)
+                    .withColumn("NOTES", "migrated:" + record.get("NOTES"));
+
+            RecordPipeline customPipeline = RecordPipeline.builder()
+                    .addFilter(onlyHttp200)
+                    .addFilter(new DeleteSourceRecordFilter(sourceConfig.getSourceTable(), sourceConfig.getDeleteKey()))
+                    .addTransformer(annotateTransformer)
+                    .writer(new JdbcBatchRecordWriter(sourceConfig.getTargetTable()))
+                    .build();
+
+            TableMigrationService service = new TableMigrationService(sourceConfig, sourceCf, destCf, customPipeline);
+            MigrationResult result = service.migrate();
+
+            assertEquals(2L, result.getMigratedRecords());
+            assertEquals(1L, result.getCommittedBatches());
+            assertEquals(1L, countRows(sourceCf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(2L, countRows(destCf, MigrationQueries.TABLE_HISTORY));
+
+            Set<BigDecimal> remainingIds = fetchIds(sourceCf, MigrationQueries.TABLE_SOURCE);
+            assertTrue(remainingIds.contains(new BigDecimal("10000000000000000002")));
+
+            try (Connection conn = destCf.getConnection();
+                    PreparedStatement ps = conn.prepareStatement(
+                            "SELECT ARCHIVE_MODE, NOTES FROM " + MigrationQueries.TABLE_HISTORY + " ORDER BY ID");
+                    ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(9, rs.getInt(1));
+                assertEquals("migrated:Order created successfully", rs.getString(2));
+                assertTrue(rs.next());
+                assertEquals(9, rs.getInt(1));
+                assertEquals("migrated:null", rs.getString(2));
+            }
+        }
+    }
+
+    @Test
+    void shouldDeleteSourceRecordsUsingCustomDeleteKey() throws Exception {
+        String nonNullExtIdQuery = MigrationQueries.SELECT_SOURCE_SQL + " WHERE EXTERNAL_OP_ID IS NOT NULL";
+        MigrationConfig config = newIsolatedConfigBuilder(500, 500)
+                .sourceQuery(nonNullExtIdQuery)
+                .deleteKey("EXTERNAL_OP_ID")
+                .build();
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SCHEMA_SCRIPT);
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SAMPLE_DATA_SCRIPT);
+
+            TableMigrationService service = new TableMigrationService(config, cf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(2L, result.getMigratedRecords());
+            assertEquals(1L, result.getCommittedBatches());
+            assertEquals(1L, countRows(cf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(2L, countRows(cf, MigrationQueries.TABLE_HISTORY));
+
+            Set<BigDecimal> remainingSourceIds = fetchIds(cf, MigrationQueries.TABLE_SOURCE);
+            assertTrue(remainingSourceIds.contains(new BigDecimal("10000000000000000003")));
+        }
+    }
+
+    @Test
+    void shouldDeleteSourceRecordsUsingExtraCustomKeyColumnNotInTargetTable() throws Exception {
+        String queryWithExtraKey = "SELECT " + MigrationQueries.HISTORY_COLUMNS + ", CUSTOM_KEY FROM "
+                + MigrationQueries.TABLE_SOURCE;
+        MigrationConfig config = newIsolatedConfigBuilder(2, 2)
+                .sourceQuery(queryWithExtraKey)
+                .deleteKey("CUSTOM_KEY")
+                .build();
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SCHEMA_SCRIPT);
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SAMPLE_DATA_SCRIPT);
+
+            try (Connection conn = cf.getConnection(); Statement stmt = conn.createStatement()) {
+                stmt.execute("ALTER TABLE " + MigrationQueries.TABLE_SOURCE + " ADD COLUMN CUSTOM_KEY VARCHAR2(64)");
+                stmt.execute("UPDATE " + MigrationQueries.TABLE_SOURCE
+                        + " SET CUSTOM_KEY = 'K-' || CAST(ID AS VARCHAR(30))");
+            }
+
+            TableMigrationService service = new TableMigrationService(config, cf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(3L, result.getMigratedRecords());
+            assertEquals(2L, result.getCommittedBatches());
+            assertEquals(0L, countRows(cf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(3L, countRows(cf, MigrationQueries.TABLE_HISTORY));
+        }
+    }
+
+    @Test
+    void shouldFailFastWhenConfiguredCustomDeleteKeyMissingFromSourceQuery() throws Exception {
+        MigrationConfig config = newIsolatedConfigBuilder(500, 500)
+                .deleteKey("CUSTOM_MISSING_KEY")
+                .build();
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SCHEMA_SCRIPT);
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SAMPLE_DATA_SCRIPT);
+
+            TableMigrationService service = new TableMigrationService(config, cf);
+            SQLException ex = assertThrows(SQLException.class, service::migrate);
+            assertTrue(ex.getMessage().contains("CUSTOM_MISSING_KEY"));
+            assertEquals(3L, countRows(cf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(0L, countRows(cf, MigrationQueries.TABLE_HISTORY));
+        }
+    }
+
+    @Test
+    void shouldPreserveSourceRecordsWhenDeleteIsDisabled() throws Exception {
+        MigrationConfig config = newIsolatedConfigBuilder(500, 500)
+                .deleteEnabled(false)
+                .build();
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SCHEMA_SCRIPT);
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SAMPLE_DATA_SCRIPT);
+
+            TableMigrationService service = new TableMigrationService(config, cf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(3L, result.getMigratedRecords());
+            assertEquals(1L, result.getCommittedBatches());
+            assertEquals(3L, countRows(cf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(3L, countRows(cf, MigrationQueries.TABLE_HISTORY));
+        }
+    }
+
+    @Test
+    void shouldRollbackBothConnectionsWhenDeleteFailsWithDistinctDataSources() throws Exception {
+        MigrationConfig sourceConfig = newIsolatedConfig(5, 5);
+        MigrationConfig destConfig = newIsolatedConfig(5, 5);
+        try (ConnectionFactoryCloseable baseSourceCf = createH2ConnectionFactory(sourceConfig);
+                ConnectionFactoryCloseable destCf = createH2ConnectionFactory(destConfig)) {
+            SqlScriptRunner.executeClasspathScript(baseSourceCf, TableMigrationApp.SCHEMA_SCRIPT);
+            insertSyntheticRows(baseSourceCf, 12, false);
+            SqlScriptRunner.executeClasspathScript(destCf, TableMigrationApp.SCHEMA_SCRIPT);
+
+            AtomicInteger sourceConnCounter = new AtomicInteger(0);
+            AtomicInteger deleteBatchAttempts = new AtomicInteger(0);
+            ConnectionFactory faultInjectingSourceCf = new ConnectionFactoryImpl() {
+                @Override
+                public Connection getConnection() throws DAOException {
+                    Connection realConn = baseSourceCf.getConnection();
+                    if (sourceConnCounter.incrementAndGet() == 2) {
+                        return wrapWriteConnectionToFailOnSecondDeleteBatch(realConn, deleteBatchAttempts);
+                    }
+                    return realConn;
+                }
+            };
+
+            TableMigrationService service = new TableMigrationService(sourceConfig, faultInjectingSourceCf, destCf);
+            SQLException ex = assertThrows(SQLException.class, service::migrate);
+            assertTrue(ex.getMessage().contains("Simulated DELETE batch failure"));
+
+            assertEquals(7L, countRows(baseSourceCf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(5L, countRows(destCf, MigrationQueries.TABLE_HISTORY));
         }
     }
 

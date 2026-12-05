@@ -1,8 +1,12 @@
 package org.fugerit.java.table.migration.tool;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -28,7 +32,12 @@ class MigrationConfigTest {
         assertEquals("", config.getPassword());
         assertEquals("org.h2.Driver", config.getDriverClassName());
         assertEquals(MigrationQueries.SELECT_SOURCE_SQL, config.getSourceQuery());
+        assertEquals(MigrationQueries.TABLE_SOURCE, config.getSourceTable());
         assertEquals(MigrationQueries.TABLE_HISTORY, config.getTargetTable());
+        assertEquals("id", config.getDeleteKey());
+        assertTrue(config.isDeleteEnabled());
+        assertFalse(config.hasDestinationDataSource());
+        assertNull(config.getDestinationDataSource());
         assertEquals(500, config.getBatchSize());
         assertEquals(500, config.getFetchSize());
 
@@ -38,10 +47,14 @@ class MigrationConfigTest {
         assertEquals(MigrationConfig.DEFAULT_H2_URL, cfProps.getProperty(ConnectionFactoryImpl.PROP_CF_MODE_DC_URL));
         assertEquals("sa", cfProps.getProperty(ConnectionFactoryImpl.PROP_CF_MODE_DC_USR));
         assertEquals("", cfProps.getProperty(ConnectionFactoryImpl.PROP_CF_MODE_DC_PWD));
+        assertEquals(cfProps, config.toDestinationConnectionFactoryProperties());
 
         try (ConnectionFactoryCloseable cf = config.createConnectionFactory();
-                Connection conn = cf.getConnection()) {
+                Connection conn = cf.getConnection();
+                ConnectionFactoryCloseable destCf = config.createDestinationConnectionFactory();
+                Connection destConn = destCf.getConnection()) {
             assertNotNull(conn);
+            assertNotNull(destConn);
         }
     }
 
@@ -56,7 +69,10 @@ class MigrationConfigTest {
         overrides.setProperty(ConnectionFactoryImpl.PROP_CF_MODE_DC_DRV, "oracle.jdbc.OracleDriver");
         overrides.setProperty(ConnectionFactoryImpl.PROP_CF_EXT_POOLED, "true");
         overrides.setProperty(MigrationConfig.PROP_SOURCE_QUERY, customQuery);
+        overrides.setProperty(MigrationConfig.PROP_SOURCE_TABLE, "APP_DATA.OPERATION_LOG_CUSTOM");
         overrides.setProperty(MigrationConfig.PROP_TARGET_TABLE, "APP_DATA.OPERATION_LOG_HISTORY_2026");
+        overrides.setProperty(MigrationConfig.PROP_DELETE_KEY, "EXTERNAL_OP_ID");
+        overrides.setProperty(MigrationConfig.PROP_DELETE_ENABLED, "false");
         overrides.setProperty(MigrationConfig.PROP_BATCH_SIZE, "1000");
         overrides.setProperty(MigrationConfig.PROP_FETCH_SIZE, "250");
 
@@ -69,9 +85,60 @@ class MigrationConfigTest {
         assertEquals("oracle.jdbc.OracleDriver", config.getDriverClassName());
         assertEquals("true", config.getPooled());
         assertEquals(customQuery, config.getSourceQuery());
+        assertEquals("APP_DATA.OPERATION_LOG_CUSTOM", config.getSourceTable());
         assertEquals("APP_DATA.OPERATION_LOG_HISTORY_2026", config.getTargetTable());
+        assertEquals("EXTERNAL_OP_ID", config.getDeleteKey());
+        assertFalse(config.isDeleteEnabled());
         assertEquals(1000, config.getBatchSize());
         assertEquals(250, config.getFetchSize());
+    }
+
+    @Test
+    void shouldResolveOptionalDistinctDestinationDataSourceFromProperties() throws Exception {
+        Properties overrides = new Properties();
+        overrides.setProperty(MigrationConfig.PROP_DB_URL, "jdbc:h2:mem:src_cfg_db;MODE=Oracle;DB_CLOSE_DELAY=-1");
+        overrides.setProperty(MigrationConfig.PROP_DEST_DB_URL,
+                "jdbc:h2:mem:dest_cfg_db;MODE=Oracle;DB_CLOSE_DELAY=-1");
+        overrides.setProperty(MigrationConfig.PROP_DEST_DB_USERNAME, "dest_user");
+        overrides.setProperty(MigrationConfig.PROP_DEST_DB_PASSWORD, "dest_pwd");
+        overrides.setProperty(MigrationConfig.PROP_DEST_DB_DRIVER, "org.h2.Driver");
+        overrides.setProperty(MigrationConfig.PROP_DEST_POOLED, "false");
+
+        MigrationConfig config = MigrationConfig.loadFromClasspath(
+                MigrationConfig.DEFAULT_PROPERTIES_RESOURCE, overrides);
+
+        assertTrue(config.hasDestinationDataSource());
+        assertNotNull(config.getDestinationDataSource());
+        assertNotEquals(config.getSourceDataSource(), config.getDestinationDataSource());
+        assertEquals("jdbc:h2:mem:dest_cfg_db;MODE=Oracle;DB_CLOSE_DELAY=-1",
+                config.getDestinationDataSource().getJdbcUrl());
+        assertEquals("dest_user", config.getDestinationDataSource().getUsername());
+        assertEquals("dest_pwd", config.getDestinationDataSource().getPassword());
+        assertEquals("false", config.getDestinationDataSource().getPooled());
+
+        Properties destProps = config.toDestinationConnectionFactoryProperties();
+        assertEquals("jdbc:h2:mem:dest_cfg_db;MODE=Oracle;DB_CLOSE_DELAY=-1",
+                destProps.getProperty(ConnectionFactoryImpl.PROP_CF_MODE_DC_URL));
+        assertEquals("dest_user", destProps.getProperty(ConnectionFactoryImpl.PROP_CF_MODE_DC_USR));
+    }
+
+    @Test
+    void shouldSupportDataSourceConfigJndiModeAndEquality() {
+        DataSourceConfig ds1 = DataSourceConfig.builder()
+                .cfMode(ConnectionFactoryImpl.PROP_CF_MODE_DS)
+                .dataSourceName("java:comp/env/jdbc/ArchiveDS")
+                .build();
+        DataSourceConfig ds2 = DataSourceConfig.builder()
+                .cfMode(ConnectionFactoryImpl.PROP_CF_MODE_DS)
+                .dataSourceName("java:comp/env/jdbc/ArchiveDS")
+                .build();
+
+        assertEquals(ds1, ds2);
+        assertEquals(ds1.hashCode(), ds2.hashCode());
+        assertEquals("java:comp/env/jdbc/ArchiveDS",
+                ds1.toConnectionFactoryProperties().getProperty(ConnectionFactoryImpl.PROP_CF_MODE_DS_NAME));
+        assertThrows(IllegalArgumentException.class,
+                () -> DataSourceConfig.builder().cfMode(ConnectionFactoryImpl.PROP_CF_MODE_DS).build());
     }
 
     @Test
@@ -147,6 +214,10 @@ class MigrationConfigTest {
         assertThrows(IllegalArgumentException.class,
                 () -> MigrationConfig.builder().targetTable("APP_DATA.HISTORY; DROP TABLE X").build());
         assertThrows(IllegalArgumentException.class, () -> MigrationConfig.builder().targetTable("").build());
+        assertThrows(IllegalArgumentException.class,
+                () -> MigrationConfig.builder().sourceTable("APP_DATA.LOG; DROP TABLE X").build());
+        assertThrows(IllegalArgumentException.class,
+                () -> MigrationConfig.builder().deleteKey("ID; DROP TABLE X").build());
     }
 
 }

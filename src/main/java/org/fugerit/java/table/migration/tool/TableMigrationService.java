@@ -1,28 +1,32 @@
 package org.fugerit.java.table.migration.tool;
 
-import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import org.fugerit.java.core.db.connect.ConnectionFactory;
 import org.fugerit.java.core.db.dao.DAOException;
+import org.fugerit.java.table.migration.tool.pipeline.DeleteSourceRecordFilter;
+import org.fugerit.java.table.migration.tool.pipeline.JdbcBatchRecordWriter;
+import org.fugerit.java.table.migration.tool.pipeline.MigrationRecord;
+import org.fugerit.java.table.migration.tool.pipeline.RecordFilter;
+import org.fugerit.java.table.migration.tool.pipeline.RecordPipeline;
+import org.fugerit.java.table.migration.tool.pipeline.RecordPipelineContext;
+import org.fugerit.java.table.migration.tool.pipeline.RecordStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Transactional, streaming batch migration service that copies rows selected by the
- * configured source query into the configured target history table and deletes
- * successfully migrated rows from {@code APP_DATA.OPERATION_LOG} by {@code ID}.
+ * Transactional, streaming batch migration service that reads rows selected by the configured
+ * source query and processes each record through a {@link RecordPipeline}.
  *
  * <p>
- * Obtains connections from Fugerit {@link ConnectionFactory}, using a dedicated read
- * connection with configurable {@code fetchSize} to avoid loading the entire result set
- * into heap memory, and a separate transactional write connection ({@code autoCommit = false})
- * that commits only after both batch INSERT and batch DELETE succeed.
+ * Supports either a shared {@link ConnectionFactory} (single transactional write connection for
+ * atomic INSERT + post-processing DELETE) or decoupled source and destination
+ * {@link ConnectionFactory} instances. When no destination factory is provided, the source
+ * factory is used for both reading and writing.
  * </p>
  */
 public class TableMigrationService {
@@ -32,56 +36,121 @@ public class TableMigrationService {
     public static final long DEFAULT_PROGRESS_LOG_INTERVAL = 100_000L;
 
     private final MigrationConfig config;
-    private final ConnectionFactory connectionFactory;
+    private final ConnectionFactory sourceConnectionFactory;
+    private final ConnectionFactory destinationConnectionFactory;
+    private final RecordPipeline pipeline;
     private final long progressLogInterval;
 
     public TableMigrationService(MigrationConfig config) throws DAOException {
-        this(config, Objects.requireNonNull(config, "config must not be null").createConnectionFactory());
+        this(requireConfig(config),
+                config.createConnectionFactory(),
+                config.hasDestinationDataSource() ? config.createDestinationConnectionFactory() : null);
     }
 
     public TableMigrationService(MigrationConfig config, ConnectionFactory connectionFactory) {
-        this(config, connectionFactory, DEFAULT_PROGRESS_LOG_INTERVAL);
+        this(config, connectionFactory, null, null, DEFAULT_PROGRESS_LOG_INTERVAL);
+    }
+
+    public TableMigrationService(MigrationConfig config, ConnectionFactory sourceConnectionFactory,
+            ConnectionFactory destinationConnectionFactory) {
+        this(config, sourceConnectionFactory, destinationConnectionFactory, null, DEFAULT_PROGRESS_LOG_INTERVAL);
+    }
+
+    public TableMigrationService(MigrationConfig config, ConnectionFactory sourceConnectionFactory,
+            ConnectionFactory destinationConnectionFactory, RecordPipeline pipeline) {
+        this(config, sourceConnectionFactory, destinationConnectionFactory, pipeline, DEFAULT_PROGRESS_LOG_INTERVAL);
     }
 
     TableMigrationService(MigrationConfig config, ConnectionFactory connectionFactory,
             long progressLogInterval) {
-        this.config = Objects.requireNonNull(config, "config must not be null");
-        this.connectionFactory = Objects.requireNonNull(connectionFactory, "connectionFactory must not be null");
+        this(config, connectionFactory, null, null, progressLogInterval);
+    }
+
+    TableMigrationService(MigrationConfig config, ConnectionFactory sourceConnectionFactory,
+            ConnectionFactory destinationConnectionFactory, RecordPipeline pipeline,
+            long progressLogInterval) {
+        this.config = requireConfig(config);
+        this.sourceConnectionFactory = Objects.requireNonNull(sourceConnectionFactory,
+                "sourceConnectionFactory must not be null");
+        this.destinationConnectionFactory = destinationConnectionFactory != null
+                ? destinationConnectionFactory
+                : this.sourceConnectionFactory;
+        this.pipeline = pipeline != null ? pipeline : buildDefaultPipeline(this.config);
         if (progressLogInterval <= 0L) {
-            throw new IllegalArgumentException("progressLogInterval must be greater than zero: " + progressLogInterval);
+            throw new IllegalArgumentException(
+                    "progressLogInterval must be greater than zero: " + progressLogInterval);
         }
         this.progressLogInterval = progressLogInterval;
     }
 
+    /**
+     * Builds the default {@link RecordPipeline} from the supplied {@link MigrationConfig}:
+     * a {@link JdbcBatchRecordWriter} targeting {@link MigrationConfig#getTargetTable()} and,
+     * when {@link MigrationConfig#isDeleteEnabled()} is {@code true}, a post-processing
+     * {@link DeleteSourceRecordFilter} configured with {@link MigrationConfig#getSourceTable()}
+     * and {@link MigrationConfig#getDeleteKey()}.
+     */
+    public static RecordPipeline buildDefaultPipeline(MigrationConfig config) {
+        requireConfig(config);
+        RecordPipeline.Builder builder = RecordPipeline.builder()
+                .writer(new JdbcBatchRecordWriter(config.getTargetTable()));
+        if (config.isDeleteEnabled()) {
+            builder.addFilter(new DeleteSourceRecordFilter(config.getSourceTable(), config.getDeleteKey()));
+        }
+        return builder.build();
+    }
+
     public MigrationResult migrate() throws SQLException, DAOException {
         long startNanos = System.nanoTime();
-        String insertSql = MigrationQueries.buildInsertSql(config.getTargetTable());
-        LOGGER.info("Starting migration to {} (batchSize={}, fetchSize={})",
-                config.getTargetTable(), config.getBatchSize(), config.getFetchSize());
+        boolean sharedDataSource = (sourceConnectionFactory == destinationConnectionFactory);
+        LOGGER.info("Starting migration to {} (batchSize={}, fetchSize={}, sharedDataSource={})",
+                config.getTargetTable(), config.getBatchSize(), config.getFetchSize(), sharedDataSource);
         LOGGER.debug("Using source query: {}", config.getSourceQuery());
 
-        long migratedRecords = 0L;
-        long committedBatches = 0L;
-        long nextProgressThreshold = progressLogInterval;
-
-        try (Connection readConn = openConnectionWithManualCommit();
-                Connection writeConn = openConnectionWithManualCommit();
+        try (Connection readConn = openConnectionWithManualCommit(sourceConnectionFactory);
+                Connection destWriteConn = openConnectionWithManualCommit(destinationConnectionFactory);
+                Connection extraSourceWriteConn = sharedDataSource
+                        ? null
+                        : openConnectionWithManualCommit(sourceConnectionFactory);
                 PreparedStatement selectPs = readConn.prepareStatement(
                         config.getSourceQuery(),
                         ResultSet.TYPE_FORWARD_ONLY,
                         ResultSet.CONCUR_READ_ONLY);
-                PreparedStatement insertPs = writeConn.prepareStatement(insertSql);
-                PreparedStatement deletePs = writeConn.prepareStatement(MigrationQueries.DELETE_SOURCE_SQL)) {
+                RecordPipeline activePipeline = this.pipeline) {
+
+            Connection sourceWriteConn = sharedDataSource ? destWriteConn : extraSourceWriteConn;
+            RecordPipelineContext context = RecordPipelineContext.builder()
+                    .config(config)
+                    .destinationConnection(destWriteConn)
+                    .sourceWriteConnection(sourceWriteConn)
+                    .batchMode(true)
+                    .build();
 
             selectPs.setFetchSize(config.getFetchSize());
-            try (ResultSet rs = selectPs.executeQuery()) {
-                int[] sourceIndexes = JdbcBindingHelper.resolveColumnIndexes(rs.getMetaData());
-                int currentBatchCount = 0;
-                while (rs.next()) {
-                    enqueueRow(rs, sourceIndexes, insertPs, deletePs);
+            MigrationResult result = streamAndProcess(selectPs, activePipeline, context, startNanos);
+            LOGGER.info("Migration completed: {}", result);
+            return result;
+        }
+    }
+
+    private MigrationResult streamAndProcess(PreparedStatement selectPs, RecordPipeline activePipeline,
+            RecordPipelineContext context, long startNanos) throws SQLException {
+        long migratedRecords = 0L;
+        long committedBatches = 0L;
+        long nextProgressThreshold = progressLogInterval;
+        String requiredKeyColumn = resolveRequiredDeleteKey(activePipeline);
+
+        try (ResultSet rs = selectPs.executeQuery()) {
+            JdbcBindingHelper.ColumnMapping columnMapping = JdbcBindingHelper.resolveColumnMapping(
+                    rs.getMetaData(), requiredKeyColumn);
+            int currentBatchCount = 0;
+            while (rs.next()) {
+                MigrationRecord sourceRecord = JdbcBindingHelper.readRecord(rs, columnMapping);
+                RecordStatus status = activePipeline.process(sourceRecord, context);
+                if (status == RecordStatus.PROCESSED) {
                     currentBatchCount++;
                     if (currentBatchCount >= config.getBatchSize()) {
-                        executeAndCommitBatch(writeConn, insertPs, deletePs, currentBatchCount, committedBatches + 1);
+                        flushAndCommitBatch(activePipeline, context, currentBatchCount, committedBatches + 1);
                         migratedRecords += currentBatchCount;
                         committedBatches++;
                         currentBatchCount = 0;
@@ -89,20 +158,27 @@ public class TableMigrationService {
                                 nextProgressThreshold);
                     }
                 }
+            }
 
-                if (currentBatchCount > 0) {
-                    executeAndCommitBatch(writeConn, insertPs, deletePs, currentBatchCount, committedBatches + 1);
-                    migratedRecords += currentBatchCount;
-                    committedBatches++;
-                    logProgressIfNeeded(migratedRecords, committedBatches, startNanos, nextProgressThreshold);
-                }
+            if (currentBatchCount > 0) {
+                flushAndCommitBatch(activePipeline, context, currentBatchCount, committedBatches + 1);
+                migratedRecords += currentBatchCount;
+                committedBatches++;
+                logProgressIfNeeded(migratedRecords, committedBatches, startNanos, nextProgressThreshold);
             }
         }
 
         long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-        MigrationResult result = new MigrationResult(migratedRecords, committedBatches, elapsedMillis);
-        LOGGER.info("Migration completed: {}", result);
-        return result;
+        return new MigrationResult(migratedRecords, committedBatches, elapsedMillis);
+    }
+
+    private String resolveRequiredDeleteKey(RecordPipeline activePipeline) {
+        for (RecordFilter filter : activePipeline.getFilters()) {
+            if (filter instanceof DeleteSourceRecordFilter) {
+                return ((DeleteSourceRecordFilter) filter).getDeleteKey();
+            }
+        }
+        return null;
     }
 
     private long logProgressIfNeeded(long migratedRecords, long committedBatches, long startNanos,
@@ -117,8 +193,8 @@ public class TableMigrationService {
         return ((migratedRecords / progressLogInterval) + 1L) * progressLogInterval;
     }
 
-    private Connection openConnectionWithManualCommit() throws DAOException, SQLException {
-        Connection conn = connectionFactory.getConnection();
+    private Connection openConnectionWithManualCommit(ConnectionFactory factory) throws DAOException, SQLException {
+        Connection conn = factory.getConnection();
         try {
             conn.setAutoCommit(false);
             return conn;
@@ -128,46 +204,34 @@ public class TableMigrationService {
         }
     }
 
-    private void enqueueRow(ResultSet rs, int[] sourceIndexes, PreparedStatement insertPs, PreparedStatement deletePs)
-            throws SQLException {
-        BigDecimal id = JdbcBindingHelper.bindInsertAndReturnId(rs, sourceIndexes, insertPs);
-        insertPs.addBatch();
-        JdbcBindingHelper.bindDelete(deletePs, id);
-        deletePs.addBatch();
-    }
-
-    private void executeAndCommitBatch(Connection writeConn, PreparedStatement insertPs, PreparedStatement deletePs,
+    private void flushAndCommitBatch(RecordPipeline activePipeline, RecordPipelineContext context,
             int expectedCount, long batchNumber) throws SQLException {
+        Connection destConn = context.getDestinationConnection();
+        Connection sourceConn = context.getSourceWriteConnection();
+        boolean shared = context.isSharedDataSource();
+        boolean destCommitted = false;
         try {
-            int[] insertCounts = insertPs.executeBatch();
-            validateBatchCounts(insertCounts, expectedCount, "INSERT", batchNumber);
-
-            int[] deleteCounts = deletePs.executeBatch();
-            validateBatchCounts(deleteCounts, expectedCount, "DELETE", batchNumber);
-
-            writeConn.commit();
+            activePipeline.flushBatch(expectedCount, batchNumber, context);
+            destConn.commit();
+            destCommitted = true;
+            if (!shared) {
+                sourceConn.commit();
+            }
             LOGGER.debug("Committed batch #{} ({} records)", batchNumber, expectedCount);
         } catch (SQLException | RuntimeException ex) {
             LOGGER.error("Batch #{} failed ({} records). Executing rollback.", batchNumber, expectedCount);
-            rollbackQuietly(writeConn, ex);
+            rollbackBatch(destConn, sourceConn, shared, destCommitted, ex);
             throw ex;
         }
     }
 
-    private void validateBatchCounts(int[] counts, int expectedCount, String operation, long batchNumber)
-            throws SQLException {
-        if (counts == null || counts.length != expectedCount) {
-            throw new SQLException(String.format(
-                    "Batch #%d %s count mismatch: expected %d, got %d",
-                    batchNumber, operation, expectedCount, counts == null ? 0 : counts.length));
+    private void rollbackBatch(Connection destConn, Connection sourceConn, boolean shared,
+            boolean destCommitted, Throwable primaryException) {
+        if (!destCommitted) {
+            rollbackQuietly(destConn, primaryException);
         }
-        for (int i = 0; i < counts.length; i++) {
-            int count = counts[i];
-            if (count == Statement.EXECUTE_FAILED || count == 0) {
-                throw new SQLException(String.format(
-                        "Batch #%d %s failed at item index %d (updateCount=%d)",
-                        batchNumber, operation, i, count));
-            }
+        if (!shared) {
+            rollbackQuietly(sourceConn, primaryException);
         }
     }
 
@@ -188,6 +252,10 @@ public class TableMigrationService {
             primaryException.addSuppressed(closeEx);
             LOGGER.error("Failed to close JDBC connection", closeEx);
         }
+    }
+
+    private static MigrationConfig requireConfig(MigrationConfig config) {
+        return Objects.requireNonNull(config, "config must not be null");
     }
 
 }

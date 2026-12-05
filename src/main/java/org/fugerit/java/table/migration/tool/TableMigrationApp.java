@@ -55,13 +55,19 @@ public final class TableMigrationApp {
 
     public static MigrationResult execute(MigrationConfig config, boolean initDemoData) {
         return DAORuntimeException.get(() -> {
-            try (ConnectionFactoryCloseable connectionFactory = config.createConnectionFactory()) {
+            try (ConnectionFactoryCloseable sourceFactory = config.createConnectionFactory();
+                    ConnectionFactoryCloseable destinationFactory = config.hasDestinationDataSource()
+                            ? config.createDestinationConnectionFactory()
+                            : null) {
                 if (initDemoData) {
                     LOGGER.info("Initializing demo schema and sample data");
-                    SqlScriptRunner.executeClasspathScript(connectionFactory, SCHEMA_SCRIPT);
-                    SqlScriptRunner.executeClasspathScript(connectionFactory, SAMPLE_DATA_SCRIPT);
+                    SqlScriptRunner.executeClasspathScript(sourceFactory, SCHEMA_SCRIPT);
+                    SqlScriptRunner.executeClasspathScript(sourceFactory, SAMPLE_DATA_SCRIPT);
+                    if (destinationFactory != null) {
+                        SqlScriptRunner.executeClasspathScript(destinationFactory, SCHEMA_SCRIPT);
+                    }
                 }
-                TableMigrationService service = new TableMigrationService(config, connectionFactory);
+                TableMigrationService service = new TableMigrationService(config, sourceFactory, destinationFactory);
                 return service.migrate();
             }
         });

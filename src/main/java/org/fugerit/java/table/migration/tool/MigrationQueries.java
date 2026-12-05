@@ -3,10 +3,11 @@ package org.fugerit.java.table.migration.tool;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
- * Centralized SQL statements, column definitions, and target table validation for the
+ * Centralized SQL statements, column definitions, and SQL identifier validation for the
  * table history migration.
  * All statements use standard ANSI SQL and parameterized placeholders so they run without
  * modification on both H2 (Oracle compatibility mode) and Oracle Database.
@@ -16,8 +17,12 @@ public final class MigrationQueries {
     private static final Pattern VALID_TABLE_NAME = Pattern
             .compile("^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)?$");
 
+    private static final Pattern VALID_COLUMN_NAME = Pattern
+            .compile("^[A-Za-z_][A-Za-z0-9_]*$");
+
     public static final String TABLE_SOURCE = "APP_DATA.OPERATION_LOG";
     public static final String TABLE_HISTORY = "APP_DATA.OPERATION_LOG_HISTORY";
+    public static final String DEFAULT_DELETE_KEY = "id";
 
     public static final List<String> REQUIRED_COLUMNS = Collections.unmodifiableList(Arrays.asList(
             "ID", "EXTERNAL_OP_ID", "TRANSACTION_ID", "START_TIME", "END_TIME",
@@ -31,7 +36,7 @@ public final class MigrationQueries {
 
     public static final String INSERT_HISTORY_SQL = buildInsertSql(TABLE_HISTORY);
 
-    public static final String DELETE_SOURCE_SQL = "DELETE FROM " + TABLE_SOURCE + " WHERE ID = ?";
+    public static final String DELETE_SOURCE_SQL = buildDeleteSql(TABLE_SOURCE, DEFAULT_DELETE_KEY);
 
     public static final int COL_ID = 1;
     public static final int COL_EXTERNAL_OP_ID = 2;
@@ -60,9 +65,19 @@ public final class MigrationQueries {
      */
     public static String validateTableName(String tableName) {
         if (tableName == null || !VALID_TABLE_NAME.matcher(tableName.trim()).matches()) {
-            throw new IllegalArgumentException("Invalid target table name: " + tableName);
+            throw new IllegalArgumentException("Invalid table name: " + tableName);
         }
         return tableName.trim();
+    }
+
+    /**
+     * Validates a SQL column identifier.
+     */
+    public static String validateColumnName(String columnName) {
+        if (columnName == null || !VALID_COLUMN_NAME.matcher(columnName.trim()).matches()) {
+            throw new IllegalArgumentException("Invalid column name: " + columnName);
+        }
+        return columnName.trim();
     }
 
     /**
@@ -72,6 +87,22 @@ public final class MigrationQueries {
         String safeTargetTable = validateTableName(targetTable);
         return "INSERT INTO " + safeTargetTable + " (" + HISTORY_COLUMNS + ") "
                 + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+    }
+
+    /**
+     * Builds a parameterized DELETE statement for {@link #TABLE_SOURCE} using the given key column.
+     */
+    public static String buildDeleteSql(String deleteKeyColumn) {
+        return buildDeleteSql(TABLE_SOURCE, deleteKeyColumn);
+    }
+
+    /**
+     * Builds a parameterized DELETE statement targeting the given validated source table and key column.
+     */
+    public static String buildDeleteSql(String sourceTable, String deleteKeyColumn) {
+        String safeSourceTable = validateTableName(sourceTable);
+        String safeColumn = validateColumnName(deleteKeyColumn).toUpperCase(Locale.ROOT);
+        return "DELETE FROM " + safeSourceTable + " WHERE " + safeColumn + " = ?";
     }
 
 }

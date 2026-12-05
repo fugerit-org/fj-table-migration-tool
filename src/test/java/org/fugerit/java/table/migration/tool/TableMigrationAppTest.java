@@ -7,9 +7,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.Properties;
 import java.util.UUID;
 import org.fugerit.java.core.cli.ArgUtils;
+import org.fugerit.java.core.db.connect.ConnectionFactoryCloseable;
 import org.fugerit.java.core.lang.helpers.BooleanUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -32,6 +36,36 @@ class TableMigrationAppTest {
 
         assertEquals(3L, result.getMigratedRecords());
         assertEquals(2L, result.getCommittedBatches());
+    }
+
+    @Test
+    void shouldExecuteEndToEndMigrationWithDistinctDestinationDataSource() throws Exception {
+        String sourceDb = "migration_app_src_" + UUID.randomUUID().toString().replace("-", "");
+        String destDb = "migration_app_dest_" + UUID.randomUUID().toString().replace("-", "");
+        DataSourceConfig destConfig = DataSourceConfig.builder()
+                .jdbcUrl("jdbc:h2:mem:" + destDb + ";MODE=Oracle;DB_CLOSE_DELAY=-1")
+                .username("sa")
+                .password("")
+                .driverClassName("org.h2.Driver")
+                .build();
+        MigrationConfig config = MigrationConfig.builder()
+                .jdbcUrl("jdbc:h2:mem:" + sourceDb + ";MODE=Oracle;DB_CLOSE_DELAY=-1")
+                .destinationDataSource(destConfig)
+                .batchSize(2)
+                .fetchSize(2)
+                .build();
+
+        MigrationResult result = TableMigrationApp.execute(config, true);
+
+        assertEquals(3L, result.getMigratedRecords());
+        assertEquals(2L, result.getCommittedBatches());
+
+        try (ConnectionFactoryCloseable srcCf = config.createConnectionFactory();
+                ConnectionFactoryCloseable destCf = config.createDestinationConnectionFactory()) {
+            assertEquals(0L, countRows(srcCf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(0L, countRows(srcCf, MigrationQueries.TABLE_HISTORY));
+            assertEquals(3L, countRows(destCf, MigrationQueries.TABLE_HISTORY));
+        }
     }
 
     @Test
@@ -102,6 +136,15 @@ class TableMigrationAppTest {
         assertEquals(2, config.getBatchSize());
         assertEquals(1L, result.getMigratedRecords());
         assertEquals(1L, result.getCommittedBatches());
+    }
+
+    private long countRows(ConnectionFactoryCloseable cf, String tableName) throws Exception {
+        try (Connection conn = cf.getConnection();
+                Statement stmt = conn.createStatement();
+                ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM " + tableName)) {
+            assertTrue(rs.next());
+            return rs.getLong(1);
+        }
     }
 
 }
