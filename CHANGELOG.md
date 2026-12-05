@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Maven profiles for Java 8-compatible JDBC drivers (`postgres`, `oracle`, `mysql`, `mariadb`, `sqlserver`, `db2`, `teradata`) with automatic all-in-one activation via `-Dbundle=true` and build documentation in `README.md`
+
 ## [1.0.1] - 2026-12-06
 
 ### Added
@@ -37,4 +41,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Closed managed `ConnectionFactoryCloseable` instances via `try-with-resources` in `TableMigrationService.migrate()` to resolve SonarCloud resource leak (`java:S2095`)
 - Prevented `ORA-00942` when deleting from custom source tables without an explicit `db.source.table` property
 - Normalized `CLOB`/`NCLOB` context SQL types to `VARCHAR`/`NVARCHAR` for shrunk fields to ensure safe `NULL` binding on `VARCHAR` targets
-

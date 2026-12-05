@@ -148,11 +148,31 @@ db.fetch.size=1000
 # Standard build (H2)
 mvn clean package
 
-# Build with Oracle profile (bundles com.oracle.database.jdbc:ojdbc8 into the standalone JAR)
-mvn clean package -Poracle
+# Build with a single database driver profile
+mvn clean package -Ppostgres -Psinglepackage
+
+# Build with multiple specific database driver profiles
+mvn clean package -Ppostgres,oracle -Psinglepackage
+
+# Build an all-in-one bundle with all supported JDBC drivers
+mvn clean package -Dbundle=true -Psinglepackage
 ```
 
-This generates the executable (shaded) JAR at `target/fj-table-migration-tool-1.0.0.jar` (the `ojdbc8` version can be customized with `-Dojdbc8-version=<version>`).
+The standard build generates the executable (shaded) JAR at `target/fj-table-migration-tool-<version>.jar`, while activating `-Psinglepackage` writes the standalone shaded distribution to `target/dist-fj-table-migration-tool-<version>.jar` (with `META-INF/services/java.sql.Driver` merged automatically). Each driver profile is activated individually via `-P<profile>` or all at once via `-Dbundle=true`.
+
+#### Supported JDBC Driver Maven Profiles (Java 8 Compatible)
+
+| Profile ID | Database Vendor | Maven Coordinates | Version Property |
+| --- | --- | --- | --- |
+| `postgres` | PostgreSQL | `org.postgresql:postgresql:42.7.2` | `-Dpostgres-version` |
+| `oracle` | Oracle Database | `com.oracle.database.jdbc:ojdbc8:19.3.0.0` | `-Dojdbc8-version` |
+| `mysql` | MySQL | `com.mysql:mysql-connector-j:8.3.0` | `-Dmysql-version` |
+| `mariadb` | MariaDB | `org.mariadb.jdbc:mariadb-java-client:3.3.3` | `-Dmariadb-version` |
+| `sqlserver` | Microsoft SQL Server | `com.microsoft.sqlserver:mssql-jdbc:12.8.1.jre8` | `-Dmssql-jdbc-version` |
+| `db2` | IBM Db2 | `com.ibm.db2:jcc:11.5.9.0` | `-Ddb2-jcc-version` |
+| `teradata` | Teradata | `com.teradata.jdbc:terajdbc:20.00.00.18` | `-Dteradata-jdbc-version` |
+
+All driver versions can be overridden at build time using their corresponding `-D<property>=<version>` flag.
 
 ### CLI Help & Version
 
