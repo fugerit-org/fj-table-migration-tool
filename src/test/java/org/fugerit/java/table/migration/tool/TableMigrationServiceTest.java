@@ -287,12 +287,14 @@ class TableMigrationServiceTest {
         String targetTable = "APP_DATA.CUSTOM_ORDERS_ARCHIVE";
         String sourceQuery = "SELECT ORDER_CODE, AMOUNT, CREATED_AT, STATUS FROM " + sourceTable;
 
+        // Notice db.source.table is NOT set explicitly; it must be inferred from db.source.query
+        // and APP_DATA.OPERATION_LOG does not even exist in this database.
         MigrationConfig config = newIsolatedConfigBuilder(2, 2)
                 .sourceQuery(sourceQuery)
-                .sourceTable(sourceTable)
                 .targetTable(targetTable)
                 .deleteKey("ORDER_CODE")
                 .build();
+        assertEquals(sourceTable, config.getSourceTable());
         try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
             try (Connection conn = cf.getConnection(); Statement stmt = conn.createStatement()) {
                 stmt.execute("CREATE SCHEMA IF NOT EXISTS APP_DATA");

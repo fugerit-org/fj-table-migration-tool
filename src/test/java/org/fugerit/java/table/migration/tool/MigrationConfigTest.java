@@ -220,4 +220,25 @@ class MigrationConfigTest {
                 () -> MigrationConfig.builder().deleteKey("ID; DROP TABLE X").build());
     }
 
+    @Test
+    void shouldInferSourceTableFromSourceQueryUnlessExplicitlyOverridden() throws Exception {
+        Properties overrides = new Properties();
+        overrides.setProperty(MigrationConfig.PROP_SOURCE_QUERY,
+                "SELECT ID, EXTRACT(YEAR FROM START_TIME) AS YR FROM MY_SCHEMA.MY_EVENTS e WHERE e.STATUS = 1");
+        overrides.setProperty(MigrationConfig.PROP_TARGET_TABLE, "MY_SCHEMA.MY_EVENTS_HISTORY");
+
+        MigrationConfig inferred = MigrationConfig.loadFromClasspath(
+                MigrationConfig.DEFAULT_PROPERTIES_RESOURCE, overrides);
+        assertEquals("MY_SCHEMA.MY_EVENTS", inferred.getSourceTable());
+
+        overrides.setProperty(MigrationConfig.PROP_SOURCE_TABLE, "MY_SCHEMA.EXPLICIT_SOURCE");
+        MigrationConfig explicit = MigrationConfig.loadFromClasspath(
+                MigrationConfig.DEFAULT_PROPERTIES_RESOURCE, overrides);
+        assertEquals("MY_SCHEMA.EXPLICIT_SOURCE", explicit.getSourceTable());
+
+        assertEquals("REAL_SCHEMA.REAL_TABLE", MigrationQueries.extractSourceTable(
+                "SELECT 'FROM FAKE_TABLE' AS TXT, FROM_DATE, ID FROM REAL_SCHEMA.REAL_TABLE"));
+        assertNull(MigrationQueries.extractSourceTable("SELECT * FROM (SELECT ID FROM SUB_TABLE)"));
+    }
+
 }

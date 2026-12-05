@@ -69,7 +69,7 @@ public final class MigrationConfig {
         this.sourceDataSource = builder.buildSourceDataSource();
         this.destinationDataSource = builder.destinationDataSource;
         this.sourceQuery = validateSourceQuery(builder.sourceQuery);
-        this.sourceTable = MigrationQueries.validateTableName(builder.sourceTable);
+        this.sourceTable = resolveSourceTable(builder.sourceTable, builder.sourceTableExplicit, this.sourceQuery);
         this.targetTable = MigrationQueries.validateTableName(builder.targetTable);
         this.deleteKey = MigrationQueries.validateColumnName(resolveDeleteKey(builder.deleteKey));
         this.deleteEnabled = builder.deleteEnabled;
@@ -124,23 +124,25 @@ public final class MigrationConfig {
         DataSourceConfig source = resolveSourceDataSource(base, overrides);
         DataSourceConfig destination = resolveDestinationDataSource(base, overrides, source);
         String query = resolveString(base, overrides, PROP_SOURCE_QUERY, DEFAULT_SOURCE_QUERY);
-        String sourceTbl = resolveString(base, overrides, PROP_SOURCE_TABLE, DEFAULT_SOURCE_TABLE);
+        String sourceTbl = DataSourceConfig.normalizeOptional(resolveString(base, overrides, PROP_SOURCE_TABLE, null));
         String targetTbl = resolveString(base, overrides, PROP_TARGET_TABLE, DEFAULT_TARGET_TABLE);
         String delKey = resolveString(base, overrides, PROP_DELETE_KEY, DEFAULT_DELETE_KEY);
         boolean delEnabled = resolveBoolean(base, overrides, PROP_DELETE_ENABLED, DEFAULT_DELETE_ENABLED);
         int batch = resolveInt(base, overrides, PROP_BATCH_SIZE, DEFAULT_BATCH_SIZE);
         int fetch = resolveInt(base, overrides, PROP_FETCH_SIZE, DEFAULT_FETCH_SIZE);
-        return builder()
+        Builder configBuilder = builder()
                 .sourceDataSource(source)
                 .destinationDataSource(destination)
                 .sourceQuery(query)
-                .sourceTable(sourceTbl)
                 .targetTable(targetTbl)
                 .deleteKey(delKey)
                 .deleteEnabled(delEnabled)
                 .batchSize(batch)
-                .fetchSize(fetch)
-                .build();
+                .fetchSize(fetch);
+        if (sourceTbl != null) {
+            configBuilder.sourceTable(sourceTbl);
+        }
+        return configBuilder.build();
     }
 
     /**
@@ -394,6 +396,14 @@ public final class MigrationConfig {
         return deleteKey.trim();
     }
 
+    private static String resolveSourceTable(String explicitSourceTable, boolean explicitSet, String sourceQuery) {
+        if (explicitSet) {
+            return MigrationQueries.validateTableName(explicitSourceTable);
+        }
+        String inferred = MigrationQueries.extractSourceTable(sourceQuery);
+        return inferred != null ? inferred : DEFAULT_SOURCE_TABLE;
+    }
+
     private static String validateSourceQuery(String query) {
         String normalized = DataSourceConfig.requireNonEmpty(query, "sourceQuery");
         String upper = normalized.toUpperCase(Locale.ROOT);
@@ -423,7 +433,8 @@ public final class MigrationConfig {
         private String dataSourceName;
         private String pooled;
         private String sourceQuery = DEFAULT_SOURCE_QUERY;
-        private String sourceTable = DEFAULT_SOURCE_TABLE;
+        private String sourceTable;
+        private boolean sourceTableExplicit;
         private String targetTable = DEFAULT_TARGET_TABLE;
         private String deleteKey = DEFAULT_DELETE_KEY;
         private boolean deleteEnabled = DEFAULT_DELETE_ENABLED;
@@ -492,6 +503,7 @@ public final class MigrationConfig {
 
         public Builder sourceTable(String sourceTable) {
             this.sourceTable = sourceTable;
+            this.sourceTableExplicit = true;
             return this;
         }
 

@@ -136,4 +136,66 @@ public final class MigrationQueries {
         return "DELETE FROM " + safeSourceTable + " WHERE " + safeColumn + " = ?";
     }
 
+    /**
+     * Attempts to extract the source table identifier from the top-level {@code FROM} clause
+     * of a {@code SELECT} query, ignoring nested parentheses and single-quoted string literals.
+     * Returns {@code null} if no simple table identifier can be determined.
+     */
+    public static String extractSourceTable(String sourceQuery) {
+        if (sourceQuery == null || sourceQuery.trim().isEmpty()) {
+            return null;
+        }
+        int fromEnd = findTopLevelFromEnd(sourceQuery);
+        if (fromEnd < 0) {
+            return null;
+        }
+        String token = readNextIdentifierToken(sourceQuery, fromEnd);
+        return (token != null && VALID_TABLE_NAME.matcher(token).matches()) ? token : null;
+    }
+
+    private static int findTopLevelFromEnd(String sql) {
+        int depth = 0;
+        boolean inQuote = false;
+        for (int i = 0; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (c == '\'') {
+                inQuote = !inQuote;
+            } else if (!inQuote) {
+                if (c == '(') {
+                    depth++;
+                } else if (c == ')') {
+                    depth = Math.max(0, depth - 1);
+                } else if (depth == 0 && isFromKeywordAt(sql, i)) {
+                    return i + 4;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isFromKeywordAt(String sql, int index) {
+        if (!sql.regionMatches(true, index, "FROM", 0, 4)) {
+            return false;
+        }
+        boolean validBefore = (index == 0) || !isSqlIdentChar(sql.charAt(index - 1));
+        boolean validAfter = (index + 4 < sql.length()) && Character.isWhitespace(sql.charAt(index + 4));
+        return validBefore && validAfter;
+    }
+
+    private static String readNextIdentifierToken(String sql, int start) {
+        int pos = start;
+        while (pos < sql.length() && Character.isWhitespace(sql.charAt(pos))) {
+            pos++;
+        }
+        int tokenStart = pos;
+        while (pos < sql.length() && (isSqlIdentChar(sql.charAt(pos)) || sql.charAt(pos) == '.')) {
+            pos++;
+        }
+        return pos > tokenStart ? sql.substring(tokenStart, pos) : null;
+    }
+
+    private static boolean isSqlIdentChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
+    }
+
 }

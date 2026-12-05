@@ -18,11 +18,12 @@ Standalone Java 8 batch tool for transactional, high-performance data migration 
 
 The batch tool manages database connections through **`org.fugerit.java.core.db.connect.ConnectionFactory`** (`ConnectionFactoryImpl.newInstance(Properties)`) and performs data migration using native JDBC (`PreparedStatement`), constant-memory streaming (`fetchSize`), and manual per-batch transactions (`autoCommit = false`):
 
-1. **Connections via Fugerit `ConnectionFactory`**: opens connections through `connectionFactory.getConnection()` inside Java 8 `try-with-resources` blocks and releases the factory when execution finishes.
-2. **Custom `SELECT` query**: executes the query configured in `db.source.query` on a dedicated read connection (`TYPE_FORWARD_ONLY`, `CONCUR_READ_ONLY`) with a configurable `fetchSize` to avoid `OutOfMemoryError` on large volumes. Columns are mapped by name via `ResultSetMetaData` with upfront validation confirming that `ID` and all 18 required columns are present.
-3. **Batch `INSERT` into target**: inserts extracted records into the table configured in `db.target.table` (default `APP_DATA.OPERATION_LOG_HISTORY`) using an explicit column list.
-4. **Batch `DELETE` from source**: removes from the source table only the records inserted in the current batch via `DELETE FROM APP_DATA.OPERATION_LOG WHERE ID = ?`.
-5. **Atomic Commit / Rollback**: `commit()` is invoked only after both batches (`INSERT` + `DELETE`) succeed; on `SQLException`, the entire current batch is rolled back so no inconsistent data is left behind.
+1. **Connections via Fugerit `ConnectionFactory`**: opens connections through `connectionFactory.getConnection()` inside Java 8 `try-with-resources` blocks and releases the factory when execution finishes. Supports either a single shared datasource or distinct source and destination datasources (`db.dest.*`).
+2. **Custom `SELECT` query**: executes the query configured in `db.source.query` on a dedicated read connection (`TYPE_FORWARD_ONLY`, `CONCUR_READ_ONLY`) with a configurable `fetchSize` to avoid `OutOfMemoryError` on large volumes. Columns and SQL types are discovered dynamically from `ResultSetMetaData`.
+3. **Record Pipeline (`RecordPipeline`)**: evaluates and transforms each `MigrationRecord` through an optional chain of `RecordFilter`s and `RecordTransformer`s before writing to the destination.
+4. **Batch `INSERT` into target**: dynamically builds and executes `INSERT INTO <db.target.table> (<columns>) VALUES (?, ...)` for the columns produced by the source query / pipeline.
+5. **Post-Processing Batch `DELETE` from source (`DeleteSourceRecordFilter`)**: when `db.delete.enabled=true` (default), deletes each successfully migrated record from `db.source.table` (automatically inferred from the `FROM` clause of `db.source.query` if not explicitly set) using `db.delete.key` (default `id`).
+6. **Transactional Commit / Rollback**: `commit()` is invoked only after both batches (`INSERT` + `DELETE`) succeed; on `SQLException`, the current batch is rolled back so no inconsistent data is left behind.
 
 ## Prerequisites
 
@@ -55,11 +56,28 @@ Configuration properties are loaded in increasing order of precedence:
 
 | Property | Required | Default | Description |
 | --- | --- | --- | --- |
-| `db.source.query` | Yes | `SELECT <18 columns> FROM APP_DATA.OPERATION_LOG` | Full extraction SQL query (must be a `SELECT` containing `ID` and all target table columns) |
+| `db.source.query` | Yes | `SELECT <18 columns> FROM APP_DATA.OPERATION_LOG` | Full extraction SQL query (must be a `SELECT`; columns and types are resolved dynamically from `ResultSetMetaData`) |
+| `db.source.table` | No | *(inferred from `db.source.query` `FROM` clause, fallback `APP_DATA.OPERATION_LOG`)* | Source table targeted by post-processing `DELETE` (set explicitly for complex queries such as subqueries/joins) |
 | `db.target.table` | No | `APP_DATA.OPERATION_LOG_HISTORY` | Destination table (`TABLE` or `SCHEMA.TABLE` format) |
+| `db.delete.key` | No | `id` | Column name used in `DELETE FROM <sourceTable> WHERE <deleteKey> = ?` |
+| `db.delete.enabled` | No | `true` | Enables or disables the post-processing `DeleteSourceRecordFilter` (`false` for copy-only migrations) |
 | `db.batch.size` | No | `500` | Number of records per transactional batch (`INSERT` + `DELETE`) |
 | `db.fetch.size` | No | `500` | JDBC fetch size on the source `ResultSet` |
 | `db.config` | No | *(unset)* | Optional path to an external `.properties` file |
+
+### Optional Distinct Destination DataSource Parameters
+
+When omitted, the source `ConnectionFactory` is used for both reading and writing. Set `db.dest.url` (or `db.dest.ds.name`) to write to a separate destination database:
+
+| Property | Required | Default | Description |
+| --- | --- | --- | --- |
+| `db.dest.cf.mode` | No | `DC` | Destination `ConnectionFactoryImpl` mode (`DC`, `DS`, or `DS2`) |
+| `db.dest.driver` | No | *(source driver)* | Destination JDBC driver class |
+| `db.dest.url` | Conditional (`DC`) | *(unset)* | Destination JDBC connection URL |
+| `db.dest.username` | No | *(source username)* | Destination database username |
+| `db.dest.password` | No | *(source password)* | Destination database password |
+| `db.dest.pooled` | No | *(unset)* | If `true`, enables DBCP2 pooling for the destination factory |
+| `db.dest.ds.name` | Conditional (`DS`/`DS2`) | *(unset)* | Destination JNDI DataSource name |
 
 ### Example `application.properties` — H2 In-Memory (Oracle Mode)
 

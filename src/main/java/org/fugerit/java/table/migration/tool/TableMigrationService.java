@@ -103,8 +103,10 @@ public class TableMigrationService {
     public MigrationResult migrate() throws SQLException, DAOException {
         long startNanos = System.nanoTime();
         boolean sharedDataSource = (sourceConnectionFactory == destinationConnectionFactory);
-        LOGGER.info("Starting migration to {} (batchSize={}, fetchSize={}, sharedDataSource={})",
-                config.getTargetTable(), config.getBatchSize(), config.getFetchSize(), sharedDataSource);
+        LOGGER.info(
+                "Starting migration from {} to {} (batchSize={}, fetchSize={}, sharedDataSource={}, deleteEnabled={}, deleteKey={})",
+                config.getSourceTable(), config.getTargetTable(), config.getBatchSize(), config.getFetchSize(),
+                sharedDataSource, config.isDeleteEnabled(), config.getDeleteKey());
         LOGGER.debug("Using source query: {}", config.getSourceQuery());
 
         try (Connection readConn = openConnectionWithManualCommit(sourceConnectionFactory);

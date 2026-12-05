@@ -6,6 +6,8 @@ import java.sql.SQLException;
 import java.util.Objects;
 import org.fugerit.java.table.migration.tool.JdbcBindingHelper;
 import org.fugerit.java.table.migration.tool.MigrationQueries;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Post-processing {@link RecordFilter} that deletes the source record once the pipeline
@@ -13,6 +15,8 @@ import org.fugerit.java.table.migration.tool.MigrationQueries;
  * to {@value MigrationQueries#DEFAULT_DELETE_KEY}.
  */
 public final class DeleteSourceRecordFilter implements RecordFilter {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(DeleteSourceRecordFilter.class);
 
     private final String sourceTable;
     private final String deleteKey;
@@ -37,6 +41,7 @@ public final class DeleteSourceRecordFilter implements RecordFilter {
                 : deleteKey;
         this.deleteKey = MigrationQueries.validateColumnName(resolvedKey);
         this.deleteSql = MigrationQueries.buildDeleteSql(this.sourceTable, this.deleteKey);
+        LOGGER.info("deleteKey : {}, deleteSql : {}", this.deleteKey, this.deleteSql);
     }
 
     @Override
