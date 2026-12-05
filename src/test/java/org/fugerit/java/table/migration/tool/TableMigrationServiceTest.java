@@ -32,6 +32,7 @@ import org.fugerit.java.table.migration.tool.pipeline.RecordFilter;
 import org.fugerit.java.table.migration.tool.pipeline.RecordPipeline;
 import org.fugerit.java.table.migration.tool.pipeline.RecordStatus;
 import org.fugerit.java.table.migration.tool.pipeline.RecordTransformer;
+import org.fugerit.java.table.migration.tool.pipeline.ShrinkMode;
 import org.junit.jupiter.api.Test;
 
 class TableMigrationServiceTest {
@@ -363,6 +364,127 @@ class TableMigrationServiceTest {
                 assertEquals(Timestamp.valueOf("2026-01-02 12:30:00"), rs.getTimestamp(3));
                 assertEquals(2, rs.getInt(4));
             }
+        }
+    }
+
+    @Test
+    void shouldShrinkClobColumnsIntoVarcharTargetUsingCutMode() throws Exception {
+        String sourceTable = "APP_DATA.CLOB_EVENTS";
+        String targetTable = "APP_DATA.CLOB_EVENTS_ARCHIVE";
+        String sourceQuery = "SELECT ID, REQUEST_BODY, RESPONSE_BODY, FULL_NOTE FROM " + sourceTable;
+
+        MigrationConfig config = newIsolatedConfigBuilder(2, 2)
+                .sourceQuery(sourceQuery)
+                .targetTable(targetTable)
+                .shrinkEnabled(true)
+                .shrinkFields(" request_body , RESPONSE_BODY ")
+                .shrinkSize(10)
+                .shrinkMode(ShrinkMode.CUT)
+                .build();
+
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            setupClobShrinkTables(cf, sourceTable, targetTable);
+
+            TableMigrationService service = new TableMigrationService(config, cf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(3L, result.getMigratedRecords());
+            assertEquals(0L, countRows(cf, sourceTable));
+            assertEquals(3L, countRows(cf, targetTable));
+
+            try (Connection conn = cf.getConnection();
+                    PreparedStatement ps = conn.prepareStatement(
+                            "SELECT ID, REQUEST_BODY, RESPONSE_BODY, FULL_NOTE FROM " + targetTable + " ORDER BY ID");
+                    ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(1L, rs.getLong(1));
+                assertEquals("0123456789", rs.getString(2));
+                assertEquals("EXACT10CHR", rs.getString(3));
+                assertEquals("UNTOUCHED_COLUMN_LONGER_THAN_TEN", rs.getString(4));
+
+                assertTrue(rs.next());
+                assertEquals(2L, rs.getLong(1));
+                assertEquals("SHORT", rs.getString(2));
+                assertEquals("ABCDEFGHIJ", rs.getString(3));
+                assertEquals("KEEP_FULL_NOTE_2", rs.getString(4));
+
+                assertTrue(rs.next());
+                assertEquals(3L, rs.getLong(1));
+                assertNull(rs.getString(2));
+                assertNull(rs.getString(3));
+                assertEquals("KEEP_FULL_NOTE_3", rs.getString(4));
+            }
+        }
+    }
+
+    @Test
+    void shouldShrinkClobColumnsIntoVarcharTargetUsingIgnoreMode() throws Exception {
+        String sourceTable = "APP_DATA.CLOB_EVENTS_IGN";
+        String targetTable = "APP_DATA.CLOB_EVENTS_IGN_ARCHIVE";
+        String sourceQuery = "SELECT ID, REQUEST_BODY, RESPONSE_BODY, FULL_NOTE FROM " + sourceTable;
+
+        Properties overrides = new Properties();
+        String dbName = "shrink_ign_" + UUID.randomUUID().toString().replace("-", "");
+        overrides.setProperty(MigrationConfig.PROP_DB_URL, "jdbc:h2:mem:" + dbName + ";MODE=Oracle;DB_CLOSE_DELAY=-1");
+        overrides.setProperty(MigrationConfig.PROP_SOURCE_QUERY, sourceQuery);
+        overrides.setProperty(MigrationConfig.PROP_TARGET_TABLE, targetTable);
+        overrides.setProperty(MigrationConfig.PROP_SHRINK_ENABLED, "1");
+        overrides.setProperty(MigrationConfig.PROP_SHRINK_FIELDS, "request_body,response_body");
+        overrides.setProperty(MigrationConfig.PROP_SHRINK_SIZE, "10");
+        overrides.setProperty(MigrationConfig.PROP_SHRINK_MODE, "ignore");
+
+        MigrationConfig config = MigrationConfig.loadFromClasspath(
+                MigrationConfig.DEFAULT_PROPERTIES_RESOURCE, overrides);
+
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            setupClobShrinkTables(cf, sourceTable, targetTable);
+
+            TableMigrationService service = new TableMigrationService(config, cf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(3L, result.getMigratedRecords());
+            assertEquals(0L, countRows(cf, sourceTable));
+            assertEquals(3L, countRows(cf, targetTable));
+
+            try (Connection conn = cf.getConnection();
+                    PreparedStatement ps = conn.prepareStatement(
+                            "SELECT ID, REQUEST_BODY, RESPONSE_BODY, FULL_NOTE FROM " + targetTable + " ORDER BY ID");
+                    ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(1L, rs.getLong(1));
+                assertNull(rs.getString(2));
+                assertEquals("EXACT10CHR", rs.getString(3));
+                assertEquals("UNTOUCHED_COLUMN_LONGER_THAN_TEN", rs.getString(4));
+
+                assertTrue(rs.next());
+                assertEquals(2L, rs.getLong(1));
+                assertEquals("SHORT", rs.getString(2));
+                assertNull(rs.getString(3));
+                assertEquals("KEEP_FULL_NOTE_2", rs.getString(4));
+
+                assertTrue(rs.next());
+                assertEquals(3L, rs.getLong(1));
+                assertNull(rs.getString(2));
+                assertNull(rs.getString(3));
+                assertEquals("KEEP_FULL_NOTE_3", rs.getString(4));
+            }
+        }
+    }
+
+    private void setupClobShrinkTables(ConnectionFactory cf, String sourceTable, String targetTable)
+            throws SQLException, DAOException {
+        try (Connection conn = cf.getConnection(); Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE SCHEMA IF NOT EXISTS APP_DATA");
+            stmt.execute("CREATE TABLE " + sourceTable
+                    + " (ID NUMBER(10,0) PRIMARY KEY, REQUEST_BODY CLOB, RESPONSE_BODY CLOB, FULL_NOTE VARCHAR2(100))");
+            stmt.execute("CREATE TABLE " + targetTable
+                    + " (ID NUMBER(10,0) PRIMARY KEY, REQUEST_BODY VARCHAR2(10), RESPONSE_BODY VARCHAR2(10), FULL_NOTE VARCHAR2(100))");
+            stmt.execute("INSERT INTO " + sourceTable
+                    + " VALUES (1, '0123456789_OVERFLOW_PAYLOAD', 'EXACT10CHR', 'UNTOUCHED_COLUMN_LONGER_THAN_TEN')");
+            stmt.execute("INSERT INTO " + sourceTable
+                    + " VALUES (2, 'SHORT', 'ABCDEFGHIJKLMN', 'KEEP_FULL_NOTE_2')");
+            stmt.execute("INSERT INTO " + sourceTable
+                    + " VALUES (3, NULL, '', 'KEEP_FULL_NOTE_3')");
         }
     }
 

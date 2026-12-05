@@ -29,8 +29,8 @@ public final class RecordPipelineContext {
                 : builder.destinationConnection;
         this.batchMode = builder.batchMode;
         this.columnTypes = builder.columnTypes == null
-                ? Collections.emptyMap()
-                : Collections.unmodifiableMap(new LinkedHashMap<>(builder.columnTypes));
+                ? new LinkedHashMap<>()
+                : new LinkedHashMap<>(builder.columnTypes);
     }
 
     public static Builder builder() {
@@ -58,7 +58,11 @@ public final class RecordPipelineContext {
     }
 
     public Map<String, Integer> getColumnTypes() {
-        return columnTypes;
+        return Collections.unmodifiableMap(columnTypes);
+    }
+
+    public void overrideColumnType(String columnName, int sqlType) {
+        columnTypes.put(MigrationRecord.normalizeKey(columnName), sqlType);
     }
 
     public Object getAttribute(String key) {

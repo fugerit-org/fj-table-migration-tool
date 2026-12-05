@@ -20,7 +20,7 @@ The batch tool manages database connections through **`org.fugerit.java.core.db.
 
 1. **Connections via Fugerit `ConnectionFactory`**: opens connections through `connectionFactory.getConnection()` inside Java 8 `try-with-resources` blocks and releases the factory when execution finishes. Supports either a single shared datasource or distinct source and destination datasources (`db.dest.*`).
 2. **Custom `SELECT` query**: executes the query configured in `db.source.query` on a dedicated read connection (`TYPE_FORWARD_ONLY`, `CONCUR_READ_ONLY`) with a configurable `fetchSize` to avoid `OutOfMemoryError` on large volumes. Columns and SQL types are discovered dynamically from `ResultSetMetaData`.
-3. **Record Pipeline (`RecordPipeline`)**: evaluates and transforms each `MigrationRecord` through an optional chain of `RecordFilter`s and `RecordTransformer`s before writing to the destination.
+3. **Record Pipeline (`RecordPipeline`)**: evaluates and transforms each `MigrationRecord` through an optional chain of `RecordFilter`s (including `ShrinkFieldRecordFilter` for CLOB/text shrinking when `db.shrink.enabled=true`) and `RecordTransformer`s before writing to the destination.
 4. **Batch `INSERT` into target**: dynamically builds and executes `INSERT INTO <db.target.table> (<columns>) VALUES (?, ...)` for the columns produced by the source query / pipeline.
 5. **Post-Processing Batch `DELETE` from source (`DeleteSourceRecordFilter`)**: when `db.delete.enabled=true` (default), deletes each successfully migrated record from `db.source.table` (automatically inferred from the `FROM` clause of `db.source.query` if not explicitly set) using `db.delete.key` (default `id`).
 6. **Transactional Commit / Rollback**: `commit()` is invoked only after both batches (`INSERT` + `DELETE`) succeed; on `SQLException`, the current batch is rolled back so no inconsistent data is left behind.
@@ -64,6 +64,17 @@ Configuration properties are loaded in increasing order of precedence:
 | `db.batch.size` | No | `500` | Number of records per transactional batch (`INSERT` + `DELETE`) |
 | `db.fetch.size` | No | `500` | JDBC fetch size on the source `ResultSet` |
 | `db.config` | No | *(unset)* | Optional path to an external `.properties` file |
+
+### Optional Shrink Filter Parameters (`db.shrink.*`)
+
+Enables pre-processing of large text/CLOB fields into size-constrained destination `VARCHAR` columns before writing:
+
+| Property | Required | Default | Description |
+| --- | --- | --- | --- |
+| `db.shrink.enabled` | No | `false` | Enables `ShrinkFieldRecordFilter` when set to `true` or `1` |
+| `db.shrink.fields` | No | *(empty)* | Comma-separated list of column names to process (case-insensitive, trimmed; e.g., `request_body,response_body`) |
+| `db.shrink.size` | No | `2048` | Maximum allowed character length (must be greater than zero) |
+| `db.shrink.mode` | No | `cut` | Strategy when length exceeds `db.shrink.size`: `cut` (truncate to `size`) or `ignore` (set destination value to `null`) |
 
 ### Optional Distinct Destination DataSource Parameters
 

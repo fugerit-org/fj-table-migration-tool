@@ -5,18 +5,22 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.Set;
 import org.fugerit.java.core.db.connect.ConnectionFactory;
 import org.fugerit.java.core.db.connect.ConnectionFactoryCloseable;
 import org.fugerit.java.core.db.connect.ConnectionFactoryImpl;
 import org.fugerit.java.core.db.dao.DAOException;
+import org.fugerit.java.table.migration.tool.pipeline.ShrinkMode;
 
 /**
  * Immutable configuration holding Fugerit {@link ConnectionFactory} parameters for source and
  * optional destination data sources, custom source query, target table name, deletion key,
- * and batching settings.
+ * optional shrink filter settings, and batching settings.
  */
 public final class MigrationConfig {
 
@@ -40,6 +44,10 @@ public final class MigrationConfig {
     public static final String PROP_TARGET_TABLE = "db.target.table";
     public static final String PROP_DELETE_KEY = "db.delete.key";
     public static final String PROP_DELETE_ENABLED = "db.delete.enabled";
+    public static final String PROP_SHRINK_ENABLED = "db.shrink.enabled";
+    public static final String PROP_SHRINK_FIELDS = "db.shrink.fields";
+    public static final String PROP_SHRINK_SIZE = "db.shrink.size";
+    public static final String PROP_SHRINK_MODE = "db.shrink.mode";
     public static final String PROP_BATCH_SIZE = "db.batch.size";
     public static final String PROP_FETCH_SIZE = "db.fetch.size";
 
@@ -52,6 +60,9 @@ public final class MigrationConfig {
     public static final String DEFAULT_TARGET_TABLE = MigrationQueries.TABLE_HISTORY;
     public static final String DEFAULT_DELETE_KEY = MigrationQueries.DEFAULT_DELETE_KEY;
     public static final boolean DEFAULT_DELETE_ENABLED = true;
+    public static final boolean DEFAULT_SHRINK_ENABLED = ShrinkConfig.DEFAULT_ENABLED;
+    public static final int DEFAULT_SHRINK_SIZE = ShrinkConfig.DEFAULT_SIZE;
+    public static final ShrinkMode DEFAULT_SHRINK_MODE = ShrinkConfig.DEFAULT_MODE;
     public static final int DEFAULT_BATCH_SIZE = 500;
     public static final int DEFAULT_FETCH_SIZE = 500;
 
@@ -62,6 +73,7 @@ public final class MigrationConfig {
     private final String targetTable;
     private final String deleteKey;
     private final boolean deleteEnabled;
+    private final ShrinkConfig shrinkConfig;
     private final int batchSize;
     private final int fetchSize;
 
@@ -73,6 +85,7 @@ public final class MigrationConfig {
         this.targetTable = MigrationQueries.validateTableName(builder.targetTable);
         this.deleteKey = MigrationQueries.validateColumnName(resolveDeleteKey(builder.deleteKey));
         this.deleteEnabled = builder.deleteEnabled;
+        this.shrinkConfig = builder.buildShrinkConfig();
         this.batchSize = requirePositive(builder.batchSize, "batchSize");
         this.fetchSize = requirePositive(builder.fetchSize, "fetchSize");
     }
@@ -128,6 +141,7 @@ public final class MigrationConfig {
         String targetTbl = resolveString(base, overrides, PROP_TARGET_TABLE, DEFAULT_TARGET_TABLE);
         String delKey = resolveString(base, overrides, PROP_DELETE_KEY, DEFAULT_DELETE_KEY);
         boolean delEnabled = resolveBoolean(base, overrides, PROP_DELETE_ENABLED, DEFAULT_DELETE_ENABLED);
+        ShrinkConfig shrink = resolveShrinkConfig(base, overrides);
         int batch = resolveInt(base, overrides, PROP_BATCH_SIZE, DEFAULT_BATCH_SIZE);
         int fetch = resolveInt(base, overrides, PROP_FETCH_SIZE, DEFAULT_FETCH_SIZE);
         Builder configBuilder = builder()
@@ -137,6 +151,7 @@ public final class MigrationConfig {
                 .targetTable(targetTbl)
                 .deleteKey(delKey)
                 .deleteEnabled(delEnabled)
+                .shrinkConfig(shrink)
                 .batchSize(batch)
                 .fetchSize(fetch);
         if (sourceTbl != null) {
@@ -236,6 +251,26 @@ public final class MigrationConfig {
         return deleteEnabled;
     }
 
+    public ShrinkConfig getShrinkConfig() {
+        return shrinkConfig;
+    }
+
+    public boolean isShrinkEnabled() {
+        return shrinkConfig.isEnabled();
+    }
+
+    public Set<String> getShrinkFields() {
+        return shrinkConfig.getFields();
+    }
+
+    public int getShrinkSize() {
+        return shrinkConfig.getMaxSize();
+    }
+
+    public ShrinkMode getShrinkMode() {
+        return shrinkConfig.getMode();
+    }
+
     public int getBatchSize() {
         return batchSize;
     }
@@ -293,6 +328,19 @@ public final class MigrationConfig {
                 .driverClassName(driver)
                 .dataSourceName(destDsName)
                 .pooled(pooled)
+                .build();
+    }
+
+    private static ShrinkConfig resolveShrinkConfig(Properties base, Properties overrides) {
+        boolean enabled = resolveBoolean(base, overrides, PROP_SHRINK_ENABLED, DEFAULT_SHRINK_ENABLED);
+        String fields = resolveString(base, overrides, PROP_SHRINK_FIELDS, null);
+        int size = resolveInt(base, overrides, PROP_SHRINK_SIZE, DEFAULT_SHRINK_SIZE);
+        String mode = resolveString(base, overrides, PROP_SHRINK_MODE, null);
+        return ShrinkConfig.builder()
+                .enabled(enabled)
+                .fields(fields)
+                .maxSize(size)
+                .mode(mode)
                 .build();
     }
 
@@ -386,7 +434,8 @@ public final class MigrationConfig {
         if (raw == null || raw.trim().isEmpty()) {
             return defaultValue;
         }
-        return Boolean.parseBoolean(raw.trim());
+        String trimmed = raw.trim();
+        return "true".equalsIgnoreCase(trimmed) || "1".equals(trimmed);
     }
 
     private static String resolveDeleteKey(String deleteKey) {
@@ -438,6 +487,11 @@ public final class MigrationConfig {
         private String targetTable = DEFAULT_TARGET_TABLE;
         private String deleteKey = DEFAULT_DELETE_KEY;
         private boolean deleteEnabled = DEFAULT_DELETE_ENABLED;
+        private ShrinkConfig shrinkConfig;
+        private boolean shrinkEnabled = DEFAULT_SHRINK_ENABLED;
+        private Set<String> shrinkFields = Collections.emptySet();
+        private int shrinkSize = DEFAULT_SHRINK_SIZE;
+        private ShrinkMode shrinkMode = DEFAULT_SHRINK_MODE;
         private int batchSize = DEFAULT_BATCH_SIZE;
         private int fetchSize = DEFAULT_FETCH_SIZE;
 
@@ -522,6 +576,47 @@ public final class MigrationConfig {
             return this;
         }
 
+        public Builder shrinkConfig(ShrinkConfig shrinkConfig) {
+            this.shrinkConfig = Objects.requireNonNull(shrinkConfig, "shrinkConfig must not be null");
+            return this;
+        }
+
+        public Builder shrinkEnabled(boolean shrinkEnabled) {
+            this.shrinkConfig = null;
+            this.shrinkEnabled = shrinkEnabled;
+            return this;
+        }
+
+        public Builder shrinkFields(String commaSeparatedFields) {
+            this.shrinkConfig = null;
+            this.shrinkFields = ShrinkConfig.parseFields(commaSeparatedFields);
+            return this;
+        }
+
+        public Builder shrinkFields(Collection<String> fields) {
+            this.shrinkConfig = null;
+            this.shrinkFields = ShrinkConfig.builder().fields(fields).build().getFields();
+            return this;
+        }
+
+        public Builder shrinkSize(int shrinkSize) {
+            this.shrinkConfig = null;
+            this.shrinkSize = shrinkSize;
+            return this;
+        }
+
+        public Builder shrinkMode(ShrinkMode shrinkMode) {
+            this.shrinkConfig = null;
+            this.shrinkMode = shrinkMode;
+            return this;
+        }
+
+        public Builder shrinkMode(String rawMode) {
+            this.shrinkConfig = null;
+            this.shrinkMode = ShrinkMode.fromString(rawMode);
+            return this;
+        }
+
         public Builder batchSize(int batchSize) {
             this.batchSize = batchSize;
             return this;
@@ -548,6 +643,18 @@ public final class MigrationConfig {
                     .driverClassName(driverClassName)
                     .dataSourceName(dataSourceName)
                     .pooled(pooled)
+                    .build();
+        }
+
+        private ShrinkConfig buildShrinkConfig() {
+            if (shrinkConfig != null) {
+                return shrinkConfig;
+            }
+            return ShrinkConfig.builder()
+                    .enabled(shrinkEnabled)
+                    .fields(shrinkFields)
+                    .maxSize(shrinkSize)
+                    .mode(shrinkMode)
                     .build();
         }
 

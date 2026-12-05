@@ -12,10 +12,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.Properties;
 import org.fugerit.java.core.cli.ArgUtils;
 import org.fugerit.java.core.db.connect.ConnectionFactoryCloseable;
 import org.fugerit.java.core.db.connect.ConnectionFactoryImpl;
+import org.fugerit.java.table.migration.tool.pipeline.ShrinkMode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -36,6 +39,11 @@ class MigrationConfigTest {
         assertEquals(MigrationQueries.TABLE_HISTORY, config.getTargetTable());
         assertEquals("id", config.getDeleteKey());
         assertTrue(config.isDeleteEnabled());
+        assertFalse(config.isShrinkEnabled());
+        assertTrue(config.getShrinkFields().isEmpty());
+        assertEquals(MigrationConfig.DEFAULT_SHRINK_SIZE, config.getShrinkSize());
+        assertEquals(ShrinkMode.CUT, config.getShrinkMode());
+        assertEquals(ShrinkConfig.disabled(), config.getShrinkConfig());
         assertFalse(config.hasDestinationDataSource());
         assertNull(config.getDestinationDataSource());
         assertEquals(500, config.getBatchSize());
@@ -91,6 +99,75 @@ class MigrationConfigTest {
         assertFalse(config.isDeleteEnabled());
         assertEquals(1000, config.getBatchSize());
         assertEquals(250, config.getFetchSize());
+    }
+
+    @Test
+    void shouldResolveShrinkPropertiesWithTrueOneFalseZeroAndFieldNormalization() throws Exception {
+        Properties enabledWithTrue = new Properties();
+        enabledWithTrue.setProperty(MigrationConfig.PROP_SHRINK_ENABLED, "true");
+        enabledWithTrue.setProperty(MigrationConfig.PROP_SHRINK_FIELDS, " request_body ,  RESPONSE_BODY , , notes ");
+        enabledWithTrue.setProperty(MigrationConfig.PROP_SHRINK_SIZE, "1024");
+        enabledWithTrue.setProperty(MigrationConfig.PROP_SHRINK_MODE, "ignore");
+
+        MigrationConfig cfgTrue = MigrationConfig.loadFromClasspath(
+                MigrationConfig.DEFAULT_PROPERTIES_RESOURCE, enabledWithTrue);
+        assertTrue(cfgTrue.isShrinkEnabled());
+        assertEquals(new LinkedHashSet<>(Arrays.asList("REQUEST_BODY", "RESPONSE_BODY", "NOTES")),
+                cfgTrue.getShrinkFields());
+        assertEquals(1024, cfgTrue.getShrinkSize());
+        assertEquals(ShrinkMode.IGNORE, cfgTrue.getShrinkMode());
+
+        Properties enabledWithOne = new Properties();
+        enabledWithOne.setProperty(MigrationConfig.PROP_SHRINK_ENABLED, "1");
+        enabledWithOne.setProperty(MigrationConfig.PROP_SHRINK_FIELDS, "request_body");
+        MigrationConfig cfgOne = MigrationConfig.loadFromClasspath(
+                MigrationConfig.DEFAULT_PROPERTIES_RESOURCE, enabledWithOne);
+        assertTrue(cfgOne.isShrinkEnabled());
+        assertEquals(MigrationConfig.DEFAULT_SHRINK_SIZE, cfgOne.getShrinkSize());
+        assertEquals(ShrinkMode.CUT, cfgOne.getShrinkMode());
+
+        Properties disabledWithZero = new Properties();
+        disabledWithZero.setProperty(MigrationConfig.PROP_SHRINK_ENABLED, "0");
+        MigrationConfig cfgZero = MigrationConfig.loadFromClasspath(
+                MigrationConfig.DEFAULT_PROPERTIES_RESOURCE, disabledWithZero);
+        assertFalse(cfgZero.isShrinkEnabled());
+
+        ShrinkConfig sc1 = ShrinkConfig.builder()
+                .enabled(true)
+                .fields(Arrays.asList("request_body", "response_body"))
+                .maxSize(512)
+                .mode("CUT")
+                .build();
+        ShrinkConfig sc2 = ShrinkConfig.builder()
+                .enabled(true)
+                .fields("REQUEST_BODY, RESPONSE_BODY")
+                .maxSize(512)
+                .mode(ShrinkMode.CUT)
+                .build();
+        assertEquals(sc1, sc2);
+        assertEquals(sc1.hashCode(), sc2.hashCode());
+        assertTrue(sc1.toString().contains("512"));
+    }
+
+    @Test
+    void shouldRejectInvalidShrinkConfigurationValues() {
+        ShrinkConfig.Builder zeroSizeBuilder = ShrinkConfig.builder().maxSize(0);
+        assertThrows(IllegalArgumentException.class, zeroSizeBuilder::build);
+
+        ShrinkConfig.Builder negativeSizeBuilder = ShrinkConfig.builder().maxSize(-10);
+        assertThrows(IllegalArgumentException.class, negativeSizeBuilder::build);
+
+        Properties invalidModeProps = new Properties();
+        invalidModeProps.setProperty(MigrationConfig.PROP_SHRINK_ENABLED, "true");
+        invalidModeProps.setProperty(MigrationConfig.PROP_SHRINK_MODE, "unsupported");
+        assertThrows(IllegalArgumentException.class,
+                () -> MigrationConfig.fromProperties(new Properties(), invalidModeProps));
+
+        Properties invalidSizeProps = new Properties();
+        invalidSizeProps.setProperty(MigrationConfig.PROP_SHRINK_ENABLED, "true");
+        invalidSizeProps.setProperty(MigrationConfig.PROP_SHRINK_SIZE, "0");
+        assertThrows(IllegalArgumentException.class,
+                () -> MigrationConfig.fromProperties(new Properties(), invalidSizeProps));
     }
 
     @Test

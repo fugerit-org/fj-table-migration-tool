@@ -16,6 +16,7 @@ import org.fugerit.java.table.migration.tool.pipeline.RecordFilter;
 import org.fugerit.java.table.migration.tool.pipeline.RecordPipeline;
 import org.fugerit.java.table.migration.tool.pipeline.RecordPipelineContext;
 import org.fugerit.java.table.migration.tool.pipeline.RecordStatus;
+import org.fugerit.java.table.migration.tool.pipeline.ShrinkFieldRecordFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -88,10 +89,10 @@ public class TableMigrationService {
 
     /**
      * Builds the default {@link RecordPipeline} from the supplied {@link MigrationConfig}:
-     * a {@link JdbcBatchRecordWriter} targeting {@link MigrationConfig#getTargetTable()} and,
-     * when {@link MigrationConfig#isDeleteEnabled()} is {@code true}, a post-processing
-     * {@link DeleteSourceRecordFilter} configured with {@link MigrationConfig#getSourceTable()}
-     * and {@link MigrationConfig#getDeleteKey()}.
+     * a {@link JdbcBatchRecordWriter} targeting {@link MigrationConfig#getTargetTable()},
+     * an optional post-processing {@link DeleteSourceRecordFilter} when
+     * {@link MigrationConfig#isDeleteEnabled()} is {@code true}, and an optional pre-processing
+     * {@link ShrinkFieldRecordFilter} when {@link MigrationConfig#isShrinkEnabled()} is {@code true}.
      */
     public static RecordPipeline buildDefaultPipeline(MigrationConfig config) {
         requireConfig(config);
@@ -99,6 +100,9 @@ public class TableMigrationService {
                 .writer(new JdbcBatchRecordWriter(config.getTargetTable()));
         if (config.isDeleteEnabled()) {
             builder.addFilter(new DeleteSourceRecordFilter(config.getSourceTable(), config.getDeleteKey()));
+        }
+        if (config.isShrinkEnabled()) {
+            builder.addFilter(new ShrinkFieldRecordFilter(config.getShrinkConfig()));
         }
         return builder.build();
     }
@@ -124,9 +128,9 @@ public class TableMigrationService {
         long startNanos = System.nanoTime();
         boolean sharedDataSource = (sourceFactory == destinationFactory);
         LOGGER.info(
-                "Starting migration from {} to {} (batchSize={}, fetchSize={}, sharedDataSource={}, deleteEnabled={}, deleteKey={})",
+                "Starting migration from {} to {} (batchSize={}, fetchSize={}, sharedDataSource={}, deleteEnabled={}, deleteKey={}, shrinkEnabled={})",
                 config.getSourceTable(), config.getTargetTable(), config.getBatchSize(), config.getFetchSize(),
-                sharedDataSource, config.isDeleteEnabled(), config.getDeleteKey());
+                sharedDataSource, config.isDeleteEnabled(), config.getDeleteKey(), config.isShrinkEnabled());
         LOGGER.debug("Using source query: {}", config.getSourceQuery());
 
         try (Connection readConn = openConnectionWithManualCommit(sourceFactory);
