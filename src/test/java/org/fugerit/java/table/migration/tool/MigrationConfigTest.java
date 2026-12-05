@@ -43,6 +43,7 @@ class MigrationConfigTest {
         assertTrue(config.getShrinkFields().isEmpty());
         assertEquals(MigrationConfig.DEFAULT_SHRINK_SIZE, config.getShrinkSize());
         assertEquals(ShrinkMode.CUT, config.getShrinkMode());
+        assertNull(config.getShrinkIgnoreMessage());
         assertEquals(ShrinkConfig.disabled(), config.getShrinkConfig());
         assertFalse(config.hasDestinationDataSource());
         assertNull(config.getDestinationDataSource());
@@ -108,6 +109,7 @@ class MigrationConfigTest {
         enabledWithTrue.setProperty(MigrationConfig.PROP_SHRINK_FIELDS, " request_body ,  RESPONSE_BODY , , notes ");
         enabledWithTrue.setProperty(MigrationConfig.PROP_SHRINK_SIZE, "1024");
         enabledWithTrue.setProperty(MigrationConfig.PROP_SHRINK_MODE, "ignore");
+        enabledWithTrue.setProperty(MigrationConfig.PROP_SHRINK_IGNORE_MESSAGE, " #ignored because size too big ");
 
         MigrationConfig cfgTrue = MigrationConfig.loadFromClasspath(
                 MigrationConfig.DEFAULT_PROPERTIES_RESOURCE, enabledWithTrue);
@@ -116,15 +118,18 @@ class MigrationConfigTest {
                 cfgTrue.getShrinkFields());
         assertEquals(1024, cfgTrue.getShrinkSize());
         assertEquals(ShrinkMode.IGNORE, cfgTrue.getShrinkMode());
+        assertEquals("#ignored because size too big", cfgTrue.getShrinkIgnoreMessage());
 
         Properties enabledWithOne = new Properties();
         enabledWithOne.setProperty(MigrationConfig.PROP_SHRINK_ENABLED, "1");
         enabledWithOne.setProperty(MigrationConfig.PROP_SHRINK_FIELDS, "request_body");
+        enabledWithOne.setProperty(MigrationConfig.PROP_SHRINK_IGNORE_MESSAGE, "   ");
         MigrationConfig cfgOne = MigrationConfig.loadFromClasspath(
                 MigrationConfig.DEFAULT_PROPERTIES_RESOURCE, enabledWithOne);
         assertTrue(cfgOne.isShrinkEnabled());
         assertEquals(MigrationConfig.DEFAULT_SHRINK_SIZE, cfgOne.getShrinkSize());
         assertEquals(ShrinkMode.CUT, cfgOne.getShrinkMode());
+        assertNull(cfgOne.getShrinkIgnoreMessage());
 
         Properties disabledWithZero = new Properties();
         disabledWithZero.setProperty(MigrationConfig.PROP_SHRINK_ENABLED, "0");
@@ -136,17 +141,19 @@ class MigrationConfigTest {
                 .enabled(true)
                 .fields(Arrays.asList("request_body", "response_body"))
                 .maxSize(512)
-                .mode("CUT")
+                .mode("IGNORE")
+                .ignoreMessage("#ignored because size too big")
                 .build();
         ShrinkConfig sc2 = ShrinkConfig.builder()
                 .enabled(true)
                 .fields("REQUEST_BODY, RESPONSE_BODY")
                 .maxSize(512)
-                .mode(ShrinkMode.CUT)
+                .mode(ShrinkMode.IGNORE)
+                .ignoreMessage(" #ignored because size too big ")
                 .build();
         assertEquals(sc1, sc2);
         assertEquals(sc1.hashCode(), sc2.hashCode());
-        assertTrue(sc1.toString().contains("512"));
+        assertTrue(sc1.toString().contains("#ignored because size too big"));
     }
 
     @Test

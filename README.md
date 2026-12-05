@@ -74,7 +74,8 @@ Enables pre-processing of large text/CLOB fields into size-constrained destinati
 | `db.shrink.enabled` | No | `false` | Enables `ShrinkFieldRecordFilter` when set to `true` or `1` |
 | `db.shrink.fields` | No | *(empty)* | Comma-separated list of column names to process (case-insensitive, trimmed; e.g., `request_body,response_body`) |
 | `db.shrink.size` | No | `2048` | Maximum allowed character length (must be greater than zero) |
-| `db.shrink.mode` | No | `cut` | Strategy when length exceeds `db.shrink.size`: `cut` (truncate to `size`) or `ignore` (set destination value to `null`) |
+| `db.shrink.mode` | No | `cut` | Strategy when length exceeds `db.shrink.size`: `cut` (truncate to `size`) or `ignore` (set destination value to `null` or `db.shrink.mode.ignore.message`) |
+| `db.shrink.mode.ignore.message` | No | *(unset / `null`)* | Optional placeholder string written instead of `null` when `db.shrink.mode=ignore` triggers (e.g., `#ignored because size too big`) |
 
 ### Optional Distinct Destination DataSource Parameters
 

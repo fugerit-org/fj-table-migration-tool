@@ -24,12 +24,14 @@ public final class ShrinkConfig {
     private final Set<String> fields;
     private final int maxSize;
     private final ShrinkMode mode;
+    private final String ignoreMessage;
 
     private ShrinkConfig(Builder builder) {
         this.enabled = builder.enabled;
         this.fields = normalizeFields(builder.fields);
         this.maxSize = requirePositiveSize(builder.maxSize);
         this.mode = builder.mode != null ? builder.mode : DEFAULT_MODE;
+        this.ignoreMessage = DataSourceConfig.normalizeOptional(builder.ignoreMessage);
     }
 
     public static ShrinkConfig disabled() {
@@ -74,6 +76,10 @@ public final class ShrinkConfig {
         return mode;
     }
 
+    public String getIgnoreMessage() {
+        return ignoreMessage;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) {
@@ -86,12 +92,13 @@ public final class ShrinkConfig {
         return enabled == that.enabled
                 && maxSize == that.maxSize
                 && Objects.equals(fields, that.fields)
-                && mode == that.mode;
+                && mode == that.mode
+                && Objects.equals(ignoreMessage, that.ignoreMessage);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(enabled, fields, maxSize, mode);
+        return Objects.hash(enabled, fields, maxSize, mode, ignoreMessage);
     }
 
     @Override
@@ -99,7 +106,8 @@ public final class ShrinkConfig {
         return "ShrinkConfig{enabled=" + enabled
                 + ", fields=" + fields
                 + ", maxSize=" + maxSize
-                + ", mode=" + mode + "}";
+                + ", mode=" + mode
+                + ", ignoreMessage=" + ignoreMessage + "}";
     }
 
     private static Set<String> normalizeFields(Collection<String> rawFields) {
@@ -128,6 +136,7 @@ public final class ShrinkConfig {
         private Set<String> fields = Collections.emptySet();
         private int maxSize = DEFAULT_SIZE;
         private ShrinkMode mode = DEFAULT_MODE;
+        private String ignoreMessage;
 
         private Builder() {
         }
@@ -159,6 +168,11 @@ public final class ShrinkConfig {
 
         public Builder mode(String rawMode) {
             this.mode = ShrinkMode.fromString(rawMode);
+            return this;
+        }
+
+        public Builder ignoreMessage(String ignoreMessage) {
+            this.ignoreMessage = ignoreMessage;
             return this;
         }
 

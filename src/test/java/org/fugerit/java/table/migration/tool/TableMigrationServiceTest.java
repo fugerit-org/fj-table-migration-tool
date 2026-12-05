@@ -383,7 +383,7 @@ class TableMigrationServiceTest {
                 .build();
 
         try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
-            setupClobShrinkTables(cf, sourceTable, targetTable);
+            setupClobShrinkTables(cf, sourceTable, targetTable, 10);
 
             TableMigrationService service = new TableMigrationService(config, cf);
             MigrationResult result = service.migrate();
@@ -437,7 +437,7 @@ class TableMigrationServiceTest {
                 MigrationConfig.DEFAULT_PROPERTIES_RESOURCE, overrides);
 
         try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
-            setupClobShrinkTables(cf, sourceTable, targetTable);
+            setupClobShrinkTables(cf, sourceTable, targetTable, 10);
 
             TableMigrationService service = new TableMigrationService(config, cf);
             MigrationResult result = service.migrate();
@@ -471,14 +471,71 @@ class TableMigrationServiceTest {
         }
     }
 
-    private void setupClobShrinkTables(ConnectionFactory cf, String sourceTable, String targetTable)
-            throws SQLException, DAOException {
+    @Test
+    void shouldShrinkClobColumnsUsingIgnoreModeWithCustomMessage() throws Exception {
+        String sourceTable = "APP_DATA.CLOB_EVENTS_IGN_MSG";
+        String targetTable = "APP_DATA.CLOB_EVENTS_IGN_MSG_ARCHIVE";
+        String sourceQuery = "SELECT ID, REQUEST_BODY, RESPONSE_BODY, FULL_NOTE FROM " + sourceTable;
+        String ignoreMessage = "#ignored because size too big";
+
+        Properties overrides = new Properties();
+        String dbName = "shrink_ign_msg_" + UUID.randomUUID().toString().replace("-", "");
+        overrides.setProperty(MigrationConfig.PROP_DB_URL, "jdbc:h2:mem:" + dbName + ";MODE=Oracle;DB_CLOSE_DELAY=-1");
+        overrides.setProperty(MigrationConfig.PROP_SOURCE_QUERY, sourceQuery);
+        overrides.setProperty(MigrationConfig.PROP_TARGET_TABLE, targetTable);
+        overrides.setProperty(MigrationConfig.PROP_SHRINK_ENABLED, "true");
+        overrides.setProperty(MigrationConfig.PROP_SHRINK_FIELDS, "request_body,response_body");
+        overrides.setProperty(MigrationConfig.PROP_SHRINK_SIZE, "10");
+        overrides.setProperty(MigrationConfig.PROP_SHRINK_MODE, "ignore");
+        overrides.setProperty(MigrationConfig.PROP_SHRINK_IGNORE_MESSAGE, ignoreMessage);
+
+        MigrationConfig config = MigrationConfig.loadFromClasspath(
+                MigrationConfig.DEFAULT_PROPERTIES_RESOURCE, overrides);
+
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            setupClobShrinkTables(cf, sourceTable, targetTable, 64);
+
+            TableMigrationService service = new TableMigrationService(config, cf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(3L, result.getMigratedRecords());
+            assertEquals(0L, countRows(cf, sourceTable));
+            assertEquals(3L, countRows(cf, targetTable));
+
+            try (Connection conn = cf.getConnection();
+                    PreparedStatement ps = conn.prepareStatement(
+                            "SELECT ID, REQUEST_BODY, RESPONSE_BODY, FULL_NOTE FROM " + targetTable + " ORDER BY ID");
+                    ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(1L, rs.getLong(1));
+                assertEquals(ignoreMessage, rs.getString(2));
+                assertEquals("EXACT10CHR", rs.getString(3));
+                assertEquals("UNTOUCHED_COLUMN_LONGER_THAN_TEN", rs.getString(4));
+
+                assertTrue(rs.next());
+                assertEquals(2L, rs.getLong(1));
+                assertEquals("SHORT", rs.getString(2));
+                assertEquals(ignoreMessage, rs.getString(3));
+                assertEquals("KEEP_FULL_NOTE_2", rs.getString(4));
+
+                assertTrue(rs.next());
+                assertEquals(3L, rs.getLong(1));
+                assertNull(rs.getString(2));
+                assertNull(rs.getString(3));
+                assertEquals("KEEP_FULL_NOTE_3", rs.getString(4));
+            }
+        }
+    }
+
+    private void setupClobShrinkTables(ConnectionFactory cf, String sourceTable, String targetTable,
+            int targetVarcharLength) throws SQLException, DAOException {
         try (Connection conn = cf.getConnection(); Statement stmt = conn.createStatement()) {
             stmt.execute("CREATE SCHEMA IF NOT EXISTS APP_DATA");
             stmt.execute("CREATE TABLE " + sourceTable
                     + " (ID NUMBER(10,0) PRIMARY KEY, REQUEST_BODY CLOB, RESPONSE_BODY CLOB, FULL_NOTE VARCHAR2(100))");
             stmt.execute("CREATE TABLE " + targetTable
-                    + " (ID NUMBER(10,0) PRIMARY KEY, REQUEST_BODY VARCHAR2(10), RESPONSE_BODY VARCHAR2(10), FULL_NOTE VARCHAR2(100))");
+                    + " (ID NUMBER(10,0) PRIMARY KEY, REQUEST_BODY VARCHAR2(" + targetVarcharLength
+                    + "), RESPONSE_BODY VARCHAR2(" + targetVarcharLength + "), FULL_NOTE VARCHAR2(100))");
             stmt.execute("INSERT INTO " + sourceTable
                     + " VALUES (1, '0123456789_OVERFLOW_PAYLOAD', 'EXACT10CHR', 'UNTOUCHED_COLUMN_LONGER_THAN_TEN')");
             stmt.execute("INSERT INTO " + sourceTable

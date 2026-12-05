@@ -28,22 +28,29 @@ public final class ShrinkFieldRecordFilter implements RecordFilter {
     private final Set<String> fields;
     private final int maxSize;
     private final ShrinkMode mode;
+    private final String ignoreMessage;
 
     public ShrinkFieldRecordFilter(ShrinkConfig shrinkConfig) {
         this(Objects.requireNonNull(shrinkConfig, "shrinkConfig must not be null").getFields(),
                 shrinkConfig.getMaxSize(),
-                shrinkConfig.getMode());
+                shrinkConfig.getMode(),
+                shrinkConfig.getIgnoreMessage());
     }
 
     public ShrinkFieldRecordFilter(Collection<String> fields, int maxSize, ShrinkMode mode) {
+        this(fields, maxSize, mode, null);
+    }
+
+    public ShrinkFieldRecordFilter(Collection<String> fields, int maxSize, ShrinkMode mode, String ignoreMessage) {
         if (maxSize <= 0) {
             throw new IllegalArgumentException("maxSize must be greater than zero: " + maxSize);
         }
         this.fields = normalizeFields(fields);
         this.maxSize = maxSize;
         this.mode = mode != null ? mode : ShrinkMode.CUT;
-        LOGGER.info("Initialized ShrinkFieldRecordFilter: fields={}, maxSize={}, mode={}",
-                this.fields, this.maxSize, this.mode);
+        this.ignoreMessage = normalizeOptional(ignoreMessage);
+        LOGGER.info("Initialized ShrinkFieldRecordFilter: fields={}, maxSize={}, mode={}, ignoreMessage={}",
+                this.fields, this.maxSize, this.mode, this.ignoreMessage);
     }
 
     @Override
@@ -70,6 +77,10 @@ public final class ShrinkFieldRecordFilter implements RecordFilter {
 
     public ShrinkMode getMode() {
         return mode;
+    }
+
+    public String getIgnoreMessage() {
+        return ignoreMessage;
     }
 
     private MigrationRecord shrinkRecord(MigrationRecord sourceRecord) throws SQLException {
@@ -108,7 +119,7 @@ public final class ShrinkFieldRecordFilter implements RecordFilter {
         if (text.length() <= maxSize) {
             return text;
         }
-        return mode == ShrinkMode.CUT ? text.substring(0, maxSize) : null;
+        return mode == ShrinkMode.CUT ? text.substring(0, maxSize) : ignoreMessage;
     }
 
     private String readClobBounded(Clob clob, String fieldName) throws SQLException {
@@ -167,6 +178,13 @@ public final class ShrinkFieldRecordFilter implements RecordFilter {
             }
         }
         return Collections.unmodifiableSet(normalized);
+    }
+
+    private static String normalizeOptional(String value) {
+        if (value == null || value.trim().isEmpty()) {
+            return null;
+        }
+        return value.trim();
     }
 
 }

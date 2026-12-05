@@ -55,6 +55,7 @@ class ShrinkFieldRecordFilterTest {
     void shouldSetNullInIgnoreModeWhenLengthExceedsSizeAndPreserveWhenWithinLimit() throws Exception {
         ShrinkFieldRecordFilter filter = new ShrinkFieldRecordFilter(
                 Collections.singletonList("response_body"), 5, ShrinkMode.IGNORE);
+        assertNull(filter.getIgnoreMessage());
 
         MigrationRecord longer = runSingleRecord(filter,
                 MigrationRecord.builder().put("ID", 1).put("RESPONSE_BODY", "123456").put("OTHER", "untouched").build());
@@ -69,6 +70,38 @@ class ShrinkFieldRecordFilterTest {
         MigrationRecord shorter = runSingleRecord(filter,
                 MigrationRecord.builder().put("ID", 3).put("RESPONSE_BODY", "12").build());
         assertEquals("12", shorter.get("RESPONSE_BODY"));
+    }
+
+    @Test
+    void shouldUseConfiguredIgnoreMessageWhenIgnoreModeActivatesForStringAndClob() throws Exception {
+        String message = "#ignored because size too big";
+        ShrinkFieldRecordFilter filter = new ShrinkFieldRecordFilter(
+                Collections.singletonList("response_body"), 5, ShrinkMode.IGNORE, " " + message + " ");
+        assertEquals(message, filter.getIgnoreMessage());
+
+        MigrationRecord longer = runSingleRecord(filter,
+                MigrationRecord.builder().put("ID", 1).put("RESPONSE_BODY", "123456").put("OTHER", "keep").build());
+        assertEquals(message, longer.get("RESPONSE_BODY"));
+        assertEquals("keep", longer.get("OTHER"));
+
+        MigrationRecord exact = runSingleRecord(filter,
+                MigrationRecord.builder().put("ID", 2).put("RESPONSE_BODY", "12345").build());
+        assertEquals("12345", exact.get("RESPONSE_BODY"));
+
+        MigrationRecord nullVal = runSingleRecord(filter,
+                MigrationRecord.builder().put("ID", 3).put("RESPONSE_BODY", null).build());
+        assertNull(nullVal.get("RESPONSE_BODY"));
+
+        MigrationRecord emptyVal = runSingleRecord(filter,
+                MigrationRecord.builder().put("ID", 4).put("RESPONSE_BODY", "").build());
+        assertEquals("", emptyVal.get("RESPONSE_BODY"));
+
+        AtomicBoolean clobClosed = new AtomicBoolean(false);
+        Clob bigClob = stubClob(trackingReader("0123456789", clobClosed));
+        MigrationRecord clobResult = runSingleRecord(filter,
+                MigrationRecord.builder().put("ID", 5).put("RESPONSE_BODY", bigClob).build());
+        assertEquals(message, clobResult.get("RESPONSE_BODY"));
+        assertTrue(clobClosed.get(), "CLOB stream must be closed when ignoreMessage activates");
     }
 
     @Test
@@ -226,11 +259,14 @@ class ShrinkFieldRecordFilterTest {
                 .shrinkFields(Collections.singletonList("NOTES"))
                 .shrinkSize(10)
                 .shrinkMode("ignore")
+                .shrinkIgnoreMessage("#ignored because size too big")
                 .build();
         try (RecordPipeline enabledPipeline = TableMigrationService.buildDefaultPipeline(enabledConfig)) {
             assertEquals(2, enabledPipeline.getFilters().size());
             assertInstanceOf(DeleteSourceRecordFilter.class, enabledPipeline.getFilters().get(0));
-            assertInstanceOf(ShrinkFieldRecordFilter.class, enabledPipeline.getFilters().get(1));
+            ShrinkFieldRecordFilter shrinkFilter = assertInstanceOf(
+                    ShrinkFieldRecordFilter.class, enabledPipeline.getFilters().get(1));
+            assertEquals("#ignored because size too big", shrinkFilter.getIgnoreMessage());
         }
     }
 

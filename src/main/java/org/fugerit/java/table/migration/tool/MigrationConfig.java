@@ -48,6 +48,7 @@ public final class MigrationConfig {
     public static final String PROP_SHRINK_FIELDS = "db.shrink.fields";
     public static final String PROP_SHRINK_SIZE = "db.shrink.size";
     public static final String PROP_SHRINK_MODE = "db.shrink.mode";
+    public static final String PROP_SHRINK_IGNORE_MESSAGE = "db.shrink.mode.ignore.message";
     public static final String PROP_BATCH_SIZE = "db.batch.size";
     public static final String PROP_FETCH_SIZE = "db.fetch.size";
 
@@ -271,6 +272,10 @@ public final class MigrationConfig {
         return shrinkConfig.getMode();
     }
 
+    public String getShrinkIgnoreMessage() {
+        return shrinkConfig.getIgnoreMessage();
+    }
+
     public int getBatchSize() {
         return batchSize;
     }
@@ -336,11 +341,13 @@ public final class MigrationConfig {
         String fields = resolveString(base, overrides, PROP_SHRINK_FIELDS, null);
         int size = resolveInt(base, overrides, PROP_SHRINK_SIZE, DEFAULT_SHRINK_SIZE);
         String mode = resolveString(base, overrides, PROP_SHRINK_MODE, null);
+        String ignoreMessage = resolveString(base, overrides, PROP_SHRINK_IGNORE_MESSAGE, null);
         return ShrinkConfig.builder()
                 .enabled(enabled)
                 .fields(fields)
                 .maxSize(size)
                 .mode(mode)
+                .ignoreMessage(ignoreMessage)
                 .build();
     }
 
@@ -492,6 +499,7 @@ public final class MigrationConfig {
         private Set<String> shrinkFields = Collections.emptySet();
         private int shrinkSize = DEFAULT_SHRINK_SIZE;
         private ShrinkMode shrinkMode = DEFAULT_SHRINK_MODE;
+        private String shrinkIgnoreMessage;
         private int batchSize = DEFAULT_BATCH_SIZE;
         private int fetchSize = DEFAULT_FETCH_SIZE;
 
@@ -617,6 +625,12 @@ public final class MigrationConfig {
             return this;
         }
 
+        public Builder shrinkIgnoreMessage(String shrinkIgnoreMessage) {
+            this.shrinkConfig = null;
+            this.shrinkIgnoreMessage = shrinkIgnoreMessage;
+            return this;
+        }
+
         public Builder batchSize(int batchSize) {
             this.batchSize = batchSize;
             return this;
@@ -655,6 +669,7 @@ public final class MigrationConfig {
                     .fields(shrinkFields)
                     .maxSize(shrinkSize)
                     .mode(shrinkMode)
+                    .ignoreMessage(shrinkIgnoreMessage)
                     .build();
         }
 
