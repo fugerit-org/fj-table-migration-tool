@@ -152,7 +152,7 @@ public class TableMigrationService {
             writeConn.commit();
             LOGGER.debug("Committed batch #{} ({} records)", batchNumber, expectedCount);
         } catch (SQLException | RuntimeException ex) {
-            LOGGER.error("Batch #{} failed ({} records). Executing rollback.", batchNumber, expectedCount, ex);
+            LOGGER.error("Batch #{} failed ({} records). Executing rollback.", batchNumber, expectedCount);
             rollbackQuietly(writeConn, ex);
             throw ex;
         }

@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.util.Properties;
 import org.fugerit.java.core.cli.ArgUtils;
 import org.fugerit.java.core.db.connect.ConnectionFactoryCloseable;
+import org.fugerit.java.core.db.dao.DAORuntimeException;
 import org.fugerit.java.core.lang.helpers.BooleanUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,16 +53,18 @@ public final class TableMigrationApp {
         return MigrationConfig.load(params);
     }
 
-    public static MigrationResult execute(MigrationConfig config, boolean initDemoData) throws Exception {
-        try (ConnectionFactoryCloseable connectionFactory = config.createConnectionFactory()) {
-            if (initDemoData) {
-                LOGGER.info("Initializing demo schema and sample data");
-                SqlScriptRunner.executeClasspathScript(connectionFactory, SCHEMA_SCRIPT);
-                SqlScriptRunner.executeClasspathScript(connectionFactory, SAMPLE_DATA_SCRIPT);
+    public static MigrationResult execute(MigrationConfig config, boolean initDemoData) {
+        return DAORuntimeException.get(() -> {
+            try (ConnectionFactoryCloseable connectionFactory = config.createConnectionFactory()) {
+                if (initDemoData) {
+                    LOGGER.info("Initializing demo schema and sample data");
+                    SqlScriptRunner.executeClasspathScript(connectionFactory, SCHEMA_SCRIPT);
+                    SqlScriptRunner.executeClasspathScript(connectionFactory, SAMPLE_DATA_SCRIPT);
+                }
+                TableMigrationService service = new TableMigrationService(config, connectionFactory);
+                return service.migrate();
             }
-            TableMigrationService service = new TableMigrationService(config, connectionFactory);
-            return service.migrate();
-        }
+        });
     }
 
 }
