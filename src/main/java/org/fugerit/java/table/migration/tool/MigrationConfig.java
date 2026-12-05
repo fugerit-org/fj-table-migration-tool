@@ -1,5 +1,6 @@
 package org.fugerit.java.table.migration.tool;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -18,9 +19,17 @@ import org.fugerit.java.core.db.dao.DAOException;
 import org.fugerit.java.table.migration.tool.pipeline.ShrinkMode;
 
 /**
- * Immutable configuration holding Fugerit {@link ConnectionFactory} parameters for source and
- * optional destination data sources, custom source query, target table name, deletion key,
- * optional shrink filter settings, and batching settings.
+ * Immutable configuration holding optional Fugerit {@link ConnectionFactory} parameters for source
+ * and destination data sources, custom source query, target table name, deletion key, optional
+ * shrink filter settings, and batching settings.
+ *
+ * <p>
+ * When embedding the migration engine in an external Java application with pre-existing
+ * {@link ConnectionFactory} instances, use {@link #forExternalConnectionFactory(Properties)} (or its
+ * {@link InputStream}/{@link Path}/{@link File} overloads) or
+ * {@link Builder#externalConnectionFactories()} to parse only migration/pipeline settings without
+ * parsing or validating internal datasource properties.
+ * </p>
  */
 public final class MigrationConfig {
 
@@ -67,6 +76,8 @@ public final class MigrationConfig {
     public static final int DEFAULT_BATCH_SIZE = 500;
     public static final int DEFAULT_FETCH_SIZE = 500;
 
+    private static final String MSG_NO_SOURCE_DATASOURCE = "No internal datasource configured; supply an external ConnectionFactory";
+
     private final DataSourceConfig sourceDataSource;
     private final DataSourceConfig destinationDataSource;
     private final String sourceQuery;
@@ -79,8 +90,8 @@ public final class MigrationConfig {
     private final int fetchSize;
 
     private MigrationConfig(Builder builder) {
-        this.sourceDataSource = builder.buildSourceDataSource();
-        this.destinationDataSource = builder.destinationDataSource;
+        this.sourceDataSource = builder.externalDataSources ? null : builder.buildSourceDataSource();
+        this.destinationDataSource = builder.externalDataSources ? null : builder.destinationDataSource;
         this.sourceQuery = validateSourceQuery(builder.sourceQuery);
         this.sourceTable = resolveSourceTable(builder.sourceTable, builder.sourceTableExplicit, this.sourceQuery);
         this.targetTable = MigrationQueries.validateTableName(builder.targetTable);
@@ -120,12 +131,26 @@ public final class MigrationConfig {
         return loadFromClasspath(DEFAULT_PROPERTIES_RESOURCE, overrides);
     }
 
+    public static MigrationConfig loadFromFile(File configFile, Properties overrides) throws IOException {
+        Objects.requireNonNull(configFile, "configFile must not be null");
+        return loadFromFile(configFile.toPath(), overrides);
+    }
+
     public static MigrationConfig loadFromFile(Path configPath, Properties overrides) throws IOException {
         Objects.requireNonNull(configPath, "configPath must not be null");
-        Properties base = loadClasspathProperties(DEFAULT_PROPERTIES_RESOURCE);
         try (InputStream in = Files.newInputStream(configPath)) {
-            base.load(in);
+            return loadFromStream(in, overrides);
         }
+    }
+
+    /**
+     * Loads configuration from an {@link InputStream} (without closing the caller-owned stream),
+     * merging on top of classpath defaults and applying optional overrides.
+     */
+    public static MigrationConfig loadFromStream(InputStream configStream, Properties overrides) throws IOException {
+        Objects.requireNonNull(configStream, "configStream must not be null");
+        Properties base = loadClasspathProperties(DEFAULT_PROPERTIES_RESOURCE);
+        base.load(configStream);
         return fromProperties(base, overrides);
     }
 
@@ -134,31 +159,63 @@ public final class MigrationConfig {
         return fromProperties(base, overrides);
     }
 
+    public static MigrationConfig fromProperties(Properties properties) {
+        Objects.requireNonNull(properties, "properties must not be null");
+        return fromProperties(properties, null);
+    }
+
     public static MigrationConfig fromProperties(Properties base, Properties overrides) {
         DataSourceConfig source = resolveSourceDataSource(base, overrides);
         DataSourceConfig destination = resolveDestinationDataSource(base, overrides, source);
-        String query = resolveString(base, overrides, PROP_SOURCE_QUERY, DEFAULT_SOURCE_QUERY);
-        String sourceTbl = DataSourceConfig.normalizeOptional(resolveString(base, overrides, PROP_SOURCE_TABLE, null));
-        String targetTbl = resolveString(base, overrides, PROP_TARGET_TABLE, DEFAULT_TARGET_TABLE);
-        String delKey = resolveString(base, overrides, PROP_DELETE_KEY, DEFAULT_DELETE_KEY);
-        boolean delEnabled = resolveBoolean(base, overrides, PROP_DELETE_ENABLED, DEFAULT_DELETE_ENABLED);
-        ShrinkConfig shrink = resolveShrinkConfig(base, overrides);
-        int batch = resolveInt(base, overrides, PROP_BATCH_SIZE, DEFAULT_BATCH_SIZE);
-        int fetch = resolveInt(base, overrides, PROP_FETCH_SIZE, DEFAULT_FETCH_SIZE);
         Builder configBuilder = builder()
                 .sourceDataSource(source)
-                .destinationDataSource(destination)
-                .sourceQuery(query)
-                .targetTable(targetTbl)
-                .deleteKey(delKey)
-                .deleteEnabled(delEnabled)
-                .shrinkConfig(shrink)
-                .batchSize(batch)
-                .fetchSize(fetch);
-        if (sourceTbl != null) {
-            configBuilder.sourceTable(sourceTbl);
-        }
+                .destinationDataSource(destination);
+        populateMigrationProperties(configBuilder, base, overrides);
         return configBuilder.build();
+    }
+
+    /**
+     * Creates a {@link MigrationConfig} for embedded library usage with caller-supplied
+     * {@link ConnectionFactory} instances. Only migration/pipeline properties are parsed;
+     * internal datasource properties, classpath {@code application.properties}, and JVM
+     * system properties are intentionally ignored.
+     */
+    public static MigrationConfig forExternalConnectionFactory(Properties properties) {
+        Objects.requireNonNull(properties, "properties must not be null");
+        Builder configBuilder = builder().externalConnectionFactories();
+        populateMigrationProperties(configBuilder, properties, null);
+        return configBuilder.build();
+    }
+
+    /**
+     * Loads a {@link MigrationConfig} for embedded library usage from a caller-owned
+     * {@link InputStream} without closing the stream or parsing internal datasource properties.
+     */
+    public static MigrationConfig forExternalConnectionFactory(InputStream configStream) throws IOException {
+        Objects.requireNonNull(configStream, "configStream must not be null");
+        Properties props = new Properties();
+        props.load(configStream);
+        return forExternalConnectionFactory(props);
+    }
+
+    /**
+     * Loads a {@link MigrationConfig} for embedded library usage from a {@link Path}
+     * without parsing internal datasource properties.
+     */
+    public static MigrationConfig forExternalConnectionFactory(Path configPath) throws IOException {
+        Objects.requireNonNull(configPath, "configPath must not be null");
+        try (InputStream in = Files.newInputStream(configPath)) {
+            return forExternalConnectionFactory(in);
+        }
+    }
+
+    /**
+     * Loads a {@link MigrationConfig} for embedded library usage from a {@link File}
+     * without parsing internal datasource properties.
+     */
+    public static MigrationConfig forExternalConnectionFactory(File configFile) throws IOException {
+        Objects.requireNonNull(configFile, "configFile must not be null");
+        return forExternalConnectionFactory(configFile.toPath());
     }
 
     /**
@@ -166,7 +223,7 @@ public final class MigrationConfig {
      * {@link ConnectionFactoryImpl#newInstance(Properties)}.
      */
     public Properties toConnectionFactoryProperties() {
-        return sourceDataSource.toConnectionFactoryProperties();
+        return requireSourceDataSource().toConnectionFactoryProperties();
     }
 
     /**
@@ -181,7 +238,7 @@ public final class MigrationConfig {
      * Creates a closeable Fugerit {@link ConnectionFactoryCloseable} for the source datasource.
      */
     public ConnectionFactoryCloseable createConnectionFactory() throws DAOException {
-        return sourceDataSource.createConnectionFactory();
+        return requireSourceDataSource().createConnectionFactory();
     }
 
     /**
@@ -190,6 +247,10 @@ public final class MigrationConfig {
      */
     public ConnectionFactoryCloseable createDestinationConnectionFactory() throws DAOException {
         return effectiveDestinationDataSource().createConnectionFactory();
+    }
+
+    public boolean hasSourceDataSource() {
+        return sourceDataSource != null;
     }
 
     public boolean hasDestinationDataSource() {
@@ -205,31 +266,31 @@ public final class MigrationConfig {
     }
 
     public String getCfMode() {
-        return sourceDataSource.getCfMode();
+        return sourceDataSource != null ? sourceDataSource.getCfMode() : null;
     }
 
     public String getJdbcUrl() {
-        return sourceDataSource.getJdbcUrl();
+        return sourceDataSource != null ? sourceDataSource.getJdbcUrl() : null;
     }
 
     public String getUsername() {
-        return sourceDataSource.getUsername();
+        return sourceDataSource != null ? sourceDataSource.getUsername() : null;
     }
 
     public String getPassword() {
-        return sourceDataSource.getPassword();
+        return sourceDataSource != null ? sourceDataSource.getPassword() : null;
     }
 
     public String getDriverClassName() {
-        return sourceDataSource.getDriverClassName();
+        return sourceDataSource != null ? sourceDataSource.getDriverClassName() : null;
     }
 
     public String getDataSourceName() {
-        return sourceDataSource.getDataSourceName();
+        return sourceDataSource != null ? sourceDataSource.getDataSourceName() : null;
     }
 
     public String getPooled() {
-        return sourceDataSource.getPooled();
+        return sourceDataSource != null ? sourceDataSource.getPooled() : null;
     }
 
     public String getSourceQuery() {
@@ -284,8 +345,37 @@ public final class MigrationConfig {
         return fetchSize;
     }
 
+    private DataSourceConfig requireSourceDataSource() {
+        if (sourceDataSource == null) {
+            throw new IllegalStateException(MSG_NO_SOURCE_DATASOURCE);
+        }
+        return sourceDataSource;
+    }
+
     private DataSourceConfig effectiveDestinationDataSource() {
-        return destinationDataSource != null ? destinationDataSource : sourceDataSource;
+        return destinationDataSource != null ? destinationDataSource : requireSourceDataSource();
+    }
+
+    private static void populateMigrationProperties(Builder configBuilder, Properties base, Properties overrides) {
+        String query = resolveString(base, overrides, PROP_SOURCE_QUERY, DEFAULT_SOURCE_QUERY);
+        String sourceTbl = DataSourceConfig.normalizeOptional(resolveString(base, overrides, PROP_SOURCE_TABLE, null));
+        String targetTbl = resolveString(base, overrides, PROP_TARGET_TABLE, DEFAULT_TARGET_TABLE);
+        String delKey = resolveString(base, overrides, PROP_DELETE_KEY, DEFAULT_DELETE_KEY);
+        boolean delEnabled = resolveBoolean(base, overrides, PROP_DELETE_ENABLED, DEFAULT_DELETE_ENABLED);
+        ShrinkConfig shrink = resolveShrinkConfig(base, overrides);
+        int batch = resolveInt(base, overrides, PROP_BATCH_SIZE, DEFAULT_BATCH_SIZE);
+        int fetch = resolveInt(base, overrides, PROP_FETCH_SIZE, DEFAULT_FETCH_SIZE);
+        configBuilder
+                .sourceQuery(query)
+                .targetTable(targetTbl)
+                .deleteKey(delKey)
+                .deleteEnabled(delEnabled)
+                .shrinkConfig(shrink)
+                .batchSize(batch)
+                .fetchSize(fetch);
+        if (sourceTbl != null) {
+            configBuilder.sourceTable(sourceTbl);
+        }
     }
 
     private static DataSourceConfig resolveSourceDataSource(Properties base, Properties overrides) {
@@ -479,6 +569,7 @@ public final class MigrationConfig {
 
     public static final class Builder {
 
+        private boolean externalDataSources;
         private DataSourceConfig sourceDataSource;
         private DataSourceConfig destinationDataSource;
         private String cfMode = DEFAULT_CF_MODE;
@@ -506,53 +597,73 @@ public final class MigrationConfig {
         private Builder() {
         }
 
+        /**
+         * Configures this builder for embedded library usage with externally supplied
+         * {@link ConnectionFactory} instances, skipping internal datasource configuration.
+         */
+        public Builder externalConnectionFactories() {
+            this.externalDataSources = true;
+            this.sourceDataSource = null;
+            this.destinationDataSource = null;
+            return this;
+        }
+
         public Builder sourceDataSource(DataSourceConfig sourceDataSource) {
+            this.externalDataSources = false;
             this.sourceDataSource = Objects.requireNonNull(sourceDataSource, "sourceDataSource must not be null");
             return this;
         }
 
         public Builder destinationDataSource(DataSourceConfig destinationDataSource) {
+            this.externalDataSources = false;
             this.destinationDataSource = destinationDataSource;
             return this;
         }
 
         public Builder cfMode(String cfMode) {
+            this.externalDataSources = false;
             this.sourceDataSource = null;
             this.cfMode = cfMode;
             return this;
         }
 
         public Builder jdbcUrl(String jdbcUrl) {
+            this.externalDataSources = false;
             this.sourceDataSource = null;
             this.jdbcUrl = jdbcUrl;
             return this;
         }
 
         public Builder username(String username) {
+            this.externalDataSources = false;
             this.sourceDataSource = null;
             this.username = username;
             return this;
         }
 
         public Builder password(String password) {
+            this.externalDataSources = false;
             this.sourceDataSource = null;
             this.password = password;
             return this;
         }
 
         public Builder driverClassName(String driverClassName) {
+            this.externalDataSources = false;
             this.sourceDataSource = null;
             this.driverClassName = driverClassName;
             return this;
         }
 
         public Builder dataSourceName(String dataSourceName) {
+            this.externalDataSources = false;
             this.sourceDataSource = null;
             this.dataSourceName = dataSourceName;
             return this;
         }
 
         public Builder pooled(String pooled) {
+            this.externalDataSources = false;
             this.sourceDataSource = null;
             this.pooled = pooled;
             return this;

@@ -12,18 +12,35 @@
 [![Apache Maven](https://img.shields.io/badge/Apache%20Maven-3.9.0+-C71A36?style=for-the-badge&logo=Apache%20Maven&logoColor=white)](https://universe.fugerit.org/src/docs/versions/maven3_9.html)
 [![Fugerit Github Project Conventions](https://img.shields.io/badge/Fugerit%20Org-Project%20Conventions-1A36C7?style=for-the-badge&logo=Onlinect%20Playground&logoColor=white)](https://universe.fugerit.org/src/docs/conventions/index.html)
 
-Standalone Java 8 batch tool for transactional, high-performance data migration from a source database table (sample default: `APP_DATA.OPERATION_LOG`) to a target history/archive table (default: `APP_DATA.OPERATION_LOG_HISTORY`).
+Standalone Java 8 batch tool and embeddable Java library for transactional, high-performance data migration from a source database table (sample default: `APP_DATA.OPERATION_LOG`) to a target history/archive table (default: `APP_DATA.OPERATION_LOG_HISTORY`).
 
 ## Component Overview
 
-The batch tool manages database connections through **`org.fugerit.java.core.db.connect.ConnectionFactory`** (`ConnectionFactoryImpl.newInstance(Properties)`) and performs data migration using native JDBC (`PreparedStatement`), constant-memory streaming (`fetchSize`), and manual per-batch transactions (`autoCommit = false`):
+The migration engine manages database connections through **`org.fugerit.java.core.db.connect.ConnectionFactory`** (`ConnectionFactoryImpl.newInstance(...)` or caller-provided factories) and performs data migration using native JDBC (`PreparedStatement`), constant-memory streaming (`fetchSize`), and manual per-batch transactions (`autoCommit = false`):
 
-1. **Connections via Fugerit `ConnectionFactory`**: opens connections through `connectionFactory.getConnection()` inside Java 8 `try-with-resources` blocks and releases the factory when execution finishes. Supports either a single shared datasource or distinct source and destination datasources (`db.dest.*`).
+1. **Connections via Fugerit `ConnectionFactory`**: supports either internally managed factories (standalone CLI) or externally supplied `ConnectionFactory` instances (embedded library via `TableMigrationHelper` / `TableMigrationService`). Supports a single shared datasource or distinct source and destination datasources.
 2. **Custom `SELECT` query**: executes the query configured in `db.source.query` on a dedicated read connection (`TYPE_FORWARD_ONLY`, `CONCUR_READ_ONLY`) with a configurable `fetchSize` to avoid `OutOfMemoryError` on large volumes. Columns and SQL types are discovered dynamically from `ResultSetMetaData`.
 3. **Record Pipeline (`RecordPipeline`)**: evaluates and transforms each `MigrationRecord` through an optional chain of `RecordFilter`s (including `ShrinkFieldRecordFilter` for CLOB/text shrinking when `db.shrink.enabled=true`) and `RecordTransformer`s before writing to the destination.
 4. **Batch `INSERT` into target**: dynamically builds and executes `INSERT INTO <db.target.table> (<columns>) VALUES (?, ...)` for the columns produced by the source query / pipeline.
 5. **Post-Processing Batch `DELETE` from source (`DeleteSourceRecordFilter`)**: when `db.delete.enabled=true` (default), deletes each successfully migrated record from `db.source.table` (automatically inferred from the `FROM` clause of `db.source.query` if not explicitly set) using `db.delete.key` (default `id`).
 6. **Transactional Commit / Rollback**: `commit()` is invoked only after both batches (`INSERT` + `DELETE`) succeed; on `SQLException`, the current batch is rolled back so no inconsistent data is left behind.
+
+## Embedded Java Library Usage
+
+You can embed `fj-table-migration-tool` directly in any Java 8+ application without CLI entry points, `System.exit()`, or internal connection pool creation by calling **`TableMigrationHelper`** with your application's `ConnectionFactory` (single shared or dual source/destination) and configuration (`Properties`, `InputStream`, `File`, `Path`, or `MigrationConfig`):
+
+```java
+Properties props = new Properties();
+props.setProperty(MigrationConfig.PROP_SOURCE_QUERY,
+        "SELECT ID, EXTERNAL_OP_ID, NOTES FROM APP_DATA.OPERATION_LOG WHERE END_TIME < SYSDATE - 180");
+props.setProperty(MigrationConfig.PROP_TARGET_TABLE, "APP_DATA.OPERATION_LOG_HISTORY");
+props.setProperty(MigrationConfig.PROP_BATCH_SIZE, "500");
+
+// Uses your existing ConnectionFactory directly and never closes it:
+MigrationResult result = TableMigrationHelper.migrate(props, sourceFactory, destinationFactory);
+```
+
+See the full **[Embedded Library Usage Guide](docs/LIBRARY_USAGE.md)** for Maven dependency setup, adapting `javax.sql.DataSource`, `InputStream`/`File` loading, custom `RecordPipeline` examples, resource ownership guarantees, and exception handling.
 
 ## Prerequisites
 
@@ -186,7 +203,7 @@ java -cp "target/fj-table-migration-tool-1.0.0.jar:/path/to/ojdbc8.jar" \
 
 ## Running Tests
 
-The JUnit 5 test suite (Java 8 compatible) initializes `ConnectionFactoryImpl` on H2 in-memory and verifies: full column-by-column migration including null preservation, filtered `SELECT` queries with reordered columns, custom target tables, multi-batch execution, configuration validation, and atomic rollback on simulated `INSERT` and `DELETE` failures.
+The JUnit 5 test suite (Java 8 compatible) initializes `ConnectionFactoryImpl` on H2 in-memory and verifies: full column-by-column migration including null preservation, filtered `SELECT` queries with reordered columns, custom target tables, multi-batch execution, embedded library API execution with external `ConnectionFactory` instances, configuration validation, and atomic rollback on simulated `INSERT` and `DELETE` failures.
 
 ```bash
 mvn clean test

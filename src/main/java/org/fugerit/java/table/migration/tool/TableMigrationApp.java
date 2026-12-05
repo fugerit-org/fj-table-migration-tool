@@ -10,7 +10,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Standalone entry point for running the table history migration batch task.
+ * Standalone CLI entry point for running the table history migration batch task.
+ *
+ * <p>
+ * Acts as a thin CLI wrapper around {@link TableMigrationHelper}, handling command-line argument
+ * parsing ({@link ArgUtils}), optional demo schema initialization ({@code --init-demo}), and
+ * process exit codes. For embedded library usage inside external Java applications, invoke
+ * {@link TableMigrationHelper} or {@link TableMigrationService} directly.
+ * </p>
  */
 public final class TableMigrationApp {
 
@@ -54,23 +61,25 @@ public final class TableMigrationApp {
     }
 
     public static MigrationResult execute(MigrationConfig config, boolean initDemoData) {
-        return DAORuntimeException.get(() -> {
-            try (ConnectionFactoryCloseable sourceFactory = config.createConnectionFactory();
-                    ConnectionFactoryCloseable destinationFactory = config.hasDestinationDataSource()
-                            ? config.createDestinationConnectionFactory()
-                            : null) {
-                if (initDemoData) {
-                    LOGGER.info("Initializing demo schema and sample data");
-                    SqlScriptRunner.executeClasspathScript(sourceFactory, SCHEMA_SCRIPT);
-                    SqlScriptRunner.executeClasspathScript(sourceFactory, SAMPLE_DATA_SCRIPT);
-                    if (destinationFactory != null) {
-                        SqlScriptRunner.executeClasspathScript(destinationFactory, SCHEMA_SCRIPT);
-                    }
-                }
-                TableMigrationService service = new TableMigrationService(config, sourceFactory, destinationFactory);
-                return service.migrate();
+        if (!initDemoData) {
+            return DAORuntimeException.get(() -> TableMigrationHelper.migrate(config));
+        }
+        return DAORuntimeException.get(() -> executeWithDemoInitialization(config));
+    }
+
+    private static MigrationResult executeWithDemoInitialization(MigrationConfig config) throws Exception {
+        try (ConnectionFactoryCloseable sourceFactory = config.createConnectionFactory();
+                ConnectionFactoryCloseable destinationFactory = config.hasDestinationDataSource()
+                        ? config.createDestinationConnectionFactory()
+                        : null) {
+            LOGGER.info("Initializing demo schema and sample data");
+            SqlScriptRunner.executeClasspathScript(sourceFactory, SCHEMA_SCRIPT);
+            SqlScriptRunner.executeClasspathScript(sourceFactory, SAMPLE_DATA_SCRIPT);
+            if (destinationFactory != null) {
+                SqlScriptRunner.executeClasspathScript(destinationFactory, SCHEMA_SCRIPT);
             }
-        });
+            return TableMigrationHelper.migrate(config, sourceFactory, destinationFactory);
+        }
     }
 
 }

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Programmatic embedded library API (`TableMigrationHelper` and `MigrationConfig.forExternalConnectionFactory(...)`) accepting `Properties`, `InputStream`, `File`, `Path`, or `MigrationConfig` with caller-owned single or dual external `ConnectionFactory` instances, plus embedded usage guide (`docs/LIBRARY_USAGE.md`)
 - Composable record-level processing pipeline (`RecordPipeline`, `MigrationRecord`, `RecordFilter`, `RecordTransformer`, `RecordWriter`, `JdbcBatchRecordWriter`)
 - Optional decoupled destination datasource configuration (`db.dest.*`), defaulting to the source `ConnectionFactory` when omitted
 - Configurable post-processing source deletion filter (`DeleteSourceRecordFilter`) with `db.delete.enabled`, `db.delete.key` (default `id`), and `db.source.table`
@@ -16,9 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Refactored `TableMigrationApp` to act as a thin standalone CLI wrapper delegating execution to `TableMigrationHelper`
 - Derived migration columns, SQL types, and destination `INSERT` statements dynamically from `db.source.query` `ResultSetMetaData`
 - Automatically inferred `db.source.table` from the top-level `FROM` clause of `db.source.query` when not explicitly configured
-- Updated `README.md` and `application.properties` with pipeline, destination datasource, deletion, and shrink filter parameters
+- Updated `README.md` and `application.properties` with embedded library usage, pipeline, destination datasource, deletion, and shrink filter parameters
 
 ### Fixed
 

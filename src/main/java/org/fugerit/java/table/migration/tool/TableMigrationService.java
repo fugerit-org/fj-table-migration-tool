@@ -114,7 +114,7 @@ public class TableMigrationService {
                             ? config.createDestinationConnectionFactory()
                             : null) {
                 return migrateWithFactories(managedSource, managedDest != null ? managedDest : managedSource);
-            } catch (SQLException | DAOException ex) {
+            } catch (SQLException | DAOException | RuntimeException ex) {
                 throw ex;
             } catch (Exception ex) {
                 throw new DAOException("Failed to close managed ConnectionFactory", ex);
