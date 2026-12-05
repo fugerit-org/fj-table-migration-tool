@@ -119,22 +119,16 @@ public class TableMigrationService {
                 RecordPipeline activePipeline = this.pipeline) {
 
             Connection sourceWriteConn = sharedDataSource ? destWriteConn : extraSourceWriteConn;
-            RecordPipelineContext context = RecordPipelineContext.builder()
-                    .config(config)
-                    .destinationConnection(destWriteConn)
-                    .sourceWriteConnection(sourceWriteConn)
-                    .batchMode(true)
-                    .build();
-
             selectPs.setFetchSize(config.getFetchSize());
-            MigrationResult result = streamAndProcess(selectPs, activePipeline, context, startNanos);
+            MigrationResult result = streamAndProcess(
+                    selectPs, activePipeline, destWriteConn, sourceWriteConn, startNanos);
             LOGGER.info("Migration completed: {}", result);
             return result;
         }
     }
 
     private MigrationResult streamAndProcess(PreparedStatement selectPs, RecordPipeline activePipeline,
-            RecordPipelineContext context, long startNanos) throws SQLException {
+            Connection destWriteConn, Connection sourceWriteConn, long startNanos) throws SQLException {
         long migratedRecords = 0L;
         long committedBatches = 0L;
         long nextProgressThreshold = progressLogInterval;
@@ -143,6 +137,14 @@ public class TableMigrationService {
         try (ResultSet rs = selectPs.executeQuery()) {
             JdbcBindingHelper.ColumnMapping columnMapping = JdbcBindingHelper.resolveColumnMapping(
                     rs.getMetaData(), requiredKeyColumn);
+            RecordPipelineContext context = RecordPipelineContext.builder()
+                    .config(config)
+                    .destinationConnection(destWriteConn)
+                    .sourceWriteConnection(sourceWriteConn)
+                    .columnTypes(columnMapping.getSqlTypes())
+                    .batchMode(true)
+                    .build();
+
             int currentBatchCount = 0;
             while (rs.next()) {
                 MigrationRecord sourceRecord = JdbcBindingHelper.readRecord(rs, columnMapping);

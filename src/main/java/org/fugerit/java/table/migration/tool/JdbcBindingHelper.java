@@ -1,142 +1,156 @@
 package org.fugerit.java.table.migration.tool;
 
 import java.math.BigDecimal;
+import java.sql.Date;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import org.fugerit.java.table.migration.tool.pipeline.MigrationRecord;
 
 /**
- * Helper responsible for metadata-based column resolution, null-safe JDBC extraction
- * into {@link MigrationRecord} instances, and {@link PreparedStatement} binding
- * regardless of column ordering in custom source queries.
+ * Helper responsible for dynamic {@link ResultSetMetaData}-driven column resolution,
+ * null-safe JDBC extraction into {@link MigrationRecord} instances, and
+ * {@link PreparedStatement} binding for any configured source query.
  */
 public final class JdbcBindingHelper {
-
-    private static final Set<String> REQUIRED_COLUMN_SET = Collections.unmodifiableSet(
-            new HashSet<>(MigrationQueries.REQUIRED_COLUMNS));
 
     private JdbcBindingHelper() {
     }
 
     /**
-     * Resolved 1-based {@link ResultSet} column positions for required target columns
-     * and any additional columns projected by the source query (such as custom deletion keys).
+     * Metadata descriptor for a single column projected by the configured source query.
+     */
+    public static final class ColumnDescriptor {
+
+        private final String name;
+        private final int index;
+        private final int sqlType;
+        private final int precision;
+        private final int scale;
+
+        ColumnDescriptor(String name, int index, int sqlType, int precision, int scale) {
+            this.name = name;
+            this.index = index;
+            this.sqlType = sqlType;
+            this.precision = precision;
+            this.scale = scale;
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public int getIndex() {
+            return index;
+        }
+
+        public int getSqlType() {
+            return sqlType;
+        }
+
+        public int getPrecision() {
+            return precision;
+        }
+
+        public int getScale() {
+            return scale;
+        }
+
+    }
+
+    /**
+     * Ordered column metadata discovered directly from the source query's {@link ResultSetMetaData}.
      */
     public static final class ColumnMapping {
 
-        private final int[] requiredIndexes;
-        private final Map<String, Integer> extraColumns;
+        private final List<ColumnDescriptor> columns;
+        private final Map<String, Integer> sqlTypes;
 
-        ColumnMapping(int[] requiredIndexes, Map<String, Integer> extraColumns) {
-            this.requiredIndexes = requiredIndexes;
-            this.extraColumns = Collections.unmodifiableMap(extraColumns);
+        ColumnMapping(List<ColumnDescriptor> columns, Map<String, Integer> sqlTypes) {
+            this.columns = Collections.unmodifiableList(columns);
+            this.sqlTypes = Collections.unmodifiableMap(sqlTypes);
         }
 
-        int indexFor(int colConstant) {
-            return requiredIndexes[colConstant - 1];
+        public List<ColumnDescriptor> getColumns() {
+            return columns;
         }
 
-        Map<String, Integer> getExtraColumns() {
-            return extraColumns;
+        public Map<String, Integer> getSqlTypes() {
+            return sqlTypes;
         }
 
     }
 
     /**
-     * Resolves 1-based {@link ResultSet} column indexes for all required target columns
-     * and optionally validates that a custom key column is also present.
+     * Resolves all projected columns dynamically from {@link ResultSetMetaData} and validates
+     * that any required deletion key column is present in the source query.
      */
     public static ColumnMapping resolveColumnMapping(ResultSetMetaData metaData, String requiredKeyColumn)
             throws SQLException {
-        Map<String, Integer> availableColumns = extractColumnMap(metaData);
-        List<String> requiredColumns = MigrationQueries.REQUIRED_COLUMNS;
-        int[] resolved = new int[requiredColumns.size()];
-        for (int i = 0; i < requiredColumns.size(); i++) {
-            String colName = requiredColumns.get(i);
-            Integer rsIndex = availableColumns.get(colName);
-            if (rsIndex == null) {
-                throw new SQLException("Configured source query is missing required column: " + colName);
-            }
-            resolved[i] = rsIndex;
+        int columnCount = metaData.getColumnCount();
+        if (columnCount <= 0) {
+            throw new SQLException("Configured source query returned no columns");
         }
-        validateRequiredKeyColumn(availableColumns, requiredKeyColumn);
-        Map<String, Integer> extras = extractExtraColumns(availableColumns);
-        return new ColumnMapping(resolved, extras);
+        List<ColumnDescriptor> columns = new ArrayList<>(columnCount);
+        Map<String, Integer> sqlTypes = new LinkedHashMap<>();
+        for (int i = 1; i <= columnCount; i++) {
+            String colName = resolveColumnName(metaData, i);
+            int sqlType = metaData.getColumnType(i);
+            int precision = metaData.getPrecision(i);
+            int scale = metaData.getScale(i);
+            columns.add(new ColumnDescriptor(colName, i, sqlType, precision, scale));
+            sqlTypes.put(colName, sqlType);
+        }
+        validateRequiredKeyColumn(sqlTypes, requiredKeyColumn);
+        return new ColumnMapping(columns, sqlTypes);
     }
 
     /**
-     * Extracts the current {@link ResultSet} row into an immutable {@link MigrationRecord}.
+     * Extracts all columns of the current {@link ResultSet} row into an immutable {@link MigrationRecord}.
      */
     public static MigrationRecord readRecord(ResultSet rs, ColumnMapping mapping) throws SQLException {
-        MigrationRecord.Builder builder = MigrationRecord.builder()
-                .put("ID", rs.getBigDecimal(mapping.indexFor(MigrationQueries.COL_ID)))
-                .put("EXTERNAL_OP_ID", rs.getString(mapping.indexFor(MigrationQueries.COL_EXTERNAL_OP_ID)))
-                .put("TRANSACTION_ID", rs.getString(mapping.indexFor(MigrationQueries.COL_TRANSACTION_ID)))
-                .put("START_TIME", rs.getTimestamp(mapping.indexFor(MigrationQueries.COL_START_TIME)))
-                .put("END_TIME", rs.getTimestamp(mapping.indexFor(MigrationQueries.COL_END_TIME)))
-                .put("TENANT_ID", readNullableLong(rs, mapping.indexFor(MigrationQueries.COL_TENANT_ID)))
-                .put("OUTCOME_CODE", readNullableInt(rs, mapping.indexFor(MigrationQueries.COL_OUTCOME_CODE)))
-                .put("HTTP_URL", rs.getString(mapping.indexFor(MigrationQueries.COL_HTTP_URL)))
-                .put("HTTP_METHOD", rs.getString(mapping.indexFor(MigrationQueries.COL_HTTP_METHOD)))
-                .put("HTTP_STATUS", readNullableInt(rs, mapping.indexFor(MigrationQueries.COL_HTTP_STATUS)))
-                .put("USERNAME", rs.getString(mapping.indexFor(MigrationQueries.COL_USERNAME)))
-                .put("NOTES", rs.getString(mapping.indexFor(MigrationQueries.COL_NOTES)))
-                .put("ERROR_MESSAGE", rs.getString(mapping.indexFor(MigrationQueries.COL_ERROR_MESSAGE)))
-                .put("ARCHIVE_MODE", readNullableInt(rs, mapping.indexFor(MigrationQueries.COL_ARCHIVE_MODE)))
-                .put("APP_NAME", rs.getString(mapping.indexFor(MigrationQueries.COL_APP_NAME)))
-                .put("LIB_VERSION", rs.getString(mapping.indexFor(MigrationQueries.COL_LIB_VERSION)))
-                .put("SERVICE_VERSION", rs.getString(mapping.indexFor(MigrationQueries.COL_SERVICE_VERSION)))
-                .put("OPERATION_TYPE_ID",
-                        readNullableLong(rs, mapping.indexFor(MigrationQueries.COL_OPERATION_TYPE_ID)));
-        for (Map.Entry<String, Integer> extra : mapping.getExtraColumns().entrySet()) {
-            builder.put(extra.getKey(), rs.getObject(extra.getValue()));
+        MigrationRecord.Builder builder = MigrationRecord.builder();
+        for (ColumnDescriptor column : mapping.getColumns()) {
+            builder.put(column.getName(), readColumnValue(rs, column));
         }
         return builder.build();
     }
 
     /**
-     * Binds all required target columns from the given {@link MigrationRecord} onto the destination INSERT statement.
+     * Binds the specified columns from {@code record} onto the destination INSERT {@link PreparedStatement}.
      */
-    public static void bindInsert(MigrationRecord record, PreparedStatement insertPs) throws SQLException {
-        setNullableBigDecimal(insertPs, MigrationQueries.COL_ID, toBigDecimal(record.get("ID")));
-        setNullableString(insertPs, MigrationQueries.COL_EXTERNAL_OP_ID, toStringValue(record.get("EXTERNAL_OP_ID")));
-        setNullableString(insertPs, MigrationQueries.COL_TRANSACTION_ID, toStringValue(record.get("TRANSACTION_ID")));
-        setNullableTimestamp(insertPs, MigrationQueries.COL_START_TIME, (Timestamp) record.get("START_TIME"));
-        setNullableTimestamp(insertPs, MigrationQueries.COL_END_TIME, (Timestamp) record.get("END_TIME"));
-        setNullableLong(insertPs, MigrationQueries.COL_TENANT_ID, toLong(record.get("TENANT_ID")));
-        setNullableInt(insertPs, MigrationQueries.COL_OUTCOME_CODE, toInteger(record.get("OUTCOME_CODE")));
-        setNullableString(insertPs, MigrationQueries.COL_HTTP_URL, toStringValue(record.get("HTTP_URL")));
-        setNullableString(insertPs, MigrationQueries.COL_HTTP_METHOD, toStringValue(record.get("HTTP_METHOD")));
-        setNullableInt(insertPs, MigrationQueries.COL_HTTP_STATUS, toInteger(record.get("HTTP_STATUS")));
-        setNullableString(insertPs, MigrationQueries.COL_USERNAME, toStringValue(record.get("USERNAME")));
-        setNullableString(insertPs, MigrationQueries.COL_NOTES, toStringValue(record.get("NOTES")));
-        setNullableString(insertPs, MigrationQueries.COL_ERROR_MESSAGE, toStringValue(record.get("ERROR_MESSAGE")));
-        setNullableInt(insertPs, MigrationQueries.COL_ARCHIVE_MODE, toInteger(record.get("ARCHIVE_MODE")));
-        setNullableString(insertPs, MigrationQueries.COL_APP_NAME, toStringValue(record.get("APP_NAME")));
-        setNullableString(insertPs, MigrationQueries.COL_LIB_VERSION, toStringValue(record.get("LIB_VERSION")));
-        setNullableString(insertPs, MigrationQueries.COL_SERVICE_VERSION,
-                toStringValue(record.get("SERVICE_VERSION")));
-        setNullableLong(insertPs, MigrationQueries.COL_OPERATION_TYPE_ID, toLong(record.get("OPERATION_TYPE_ID")));
+    public static void bindInsert(MigrationRecord record, List<String> targetColumns,
+            Map<String, Integer> sqlTypes, PreparedStatement insertPs) throws SQLException {
+        for (int i = 0; i < targetColumns.size(); i++) {
+            String columnName = targetColumns.get(i);
+            int sqlType = resolveSqlType(sqlTypes, columnName);
+            bindValue(insertPs, i + 1, record.get(columnName), sqlType);
+        }
     }
 
     /**
-     * Binds a generic key parameter value onto a {@link PreparedStatement} with type-aware JDBC setters.
+     * Binds a generic parameter value onto a {@link PreparedStatement} with type-aware JDBC setters.
      */
     public static void bindValue(PreparedStatement ps, int targetIndex, Object value) throws SQLException {
+        bindValue(ps, targetIndex, value, Types.VARCHAR);
+    }
+
+    /**
+     * Binds a parameter value onto a {@link PreparedStatement}, using {@code sqlType} for null values.
+     */
+    public static void bindValue(PreparedStatement ps, int targetIndex, Object value, int sqlType)
+            throws SQLException {
         if (value == null) {
-            ps.setNull(targetIndex, Types.VARCHAR);
+            ps.setNull(targetIndex, sqlType);
         } else if (value instanceof BigDecimal) {
             ps.setBigDecimal(targetIndex, (BigDecimal) value);
         } else if (value instanceof String) {
@@ -147,9 +161,22 @@ public final class JdbcBindingHelper {
             ps.setInt(targetIndex, (Integer) value);
         } else if (value instanceof Timestamp) {
             ps.setTimestamp(targetIndex, (Timestamp) value);
+        } else if (value instanceof Date) {
+            ps.setDate(targetIndex, (Date) value);
+        } else if (value instanceof Boolean) {
+            ps.setBoolean(targetIndex, (Boolean) value);
         } else {
             ps.setObject(targetIndex, value);
         }
+    }
+
+    private static String resolveColumnName(ResultSetMetaData metaData, int index) throws SQLException {
+        String label = metaData.getColumnLabel(index);
+        String raw = (label != null && !label.trim().isEmpty()) ? label : metaData.getColumnName(index);
+        if (raw == null || raw.trim().isEmpty()) {
+            throw new SQLException("Source query column at index " + index + " has no column name or label");
+        }
+        return raw.trim().toUpperCase(Locale.ROOT);
     }
 
     private static void validateRequiredKeyColumn(Map<String, Integer> availableColumns, String requiredKeyColumn)
@@ -160,34 +187,48 @@ public final class JdbcBindingHelper {
         String normalizedKey = requiredKeyColumn.trim().toUpperCase(Locale.ROOT);
         if (!availableColumns.containsKey(normalizedKey)) {
             throw new SQLException(
-                    "Configured source query is missing required delete key column: " + requiredKeyColumn);
+                    "Configured source query is missing required delete key column: " + normalizedKey);
         }
     }
 
-    private static Map<String, Integer> extractExtraColumns(Map<String, Integer> availableColumns) {
-        Map<String, Integer> extras = new LinkedHashMap<>();
-        for (Map.Entry<String, Integer> entry : availableColumns.entrySet()) {
-            if (!REQUIRED_COLUMN_SET.contains(entry.getKey())) {
-                extras.put(entry.getKey(), entry.getValue());
-            }
+    private static Object readColumnValue(ResultSet rs, ColumnDescriptor column) throws SQLException {
+        int index = column.getIndex();
+        switch (column.getSqlType()) {
+            case Types.TIMESTAMP:
+            case Types.TIMESTAMP_WITH_TIMEZONE:
+            case Types.DATE:
+                return rs.getTimestamp(index);
+            case Types.NUMERIC:
+            case Types.DECIMAL:
+                return readNumericValue(rs, index, column.getPrecision(), column.getScale());
+            case Types.BIGINT:
+                return readNullableLong(rs, index);
+            case Types.INTEGER:
+            case Types.SMALLINT:
+            case Types.TINYINT:
+                return readNullableInt(rs, index);
+            case Types.VARCHAR:
+            case Types.NVARCHAR:
+            case Types.CHAR:
+            case Types.NCHAR:
+            case Types.LONGVARCHAR:
+            case Types.LONGNVARCHAR:
+            case Types.CLOB:
+            case Types.NCLOB:
+                return rs.getString(index);
+            default:
+                return rs.getObject(index);
         }
-        return extras;
     }
 
-    private static Map<String, Integer> extractColumnMap(ResultSetMetaData metaData) throws SQLException {
-        int columnCount = metaData.getColumnCount();
-        Map<String, Integer> map = new HashMap<>(columnCount * 2);
-        for (int i = 1; i <= columnCount; i++) {
-            String label = metaData.getColumnLabel(i);
-            if (label != null && !label.trim().isEmpty()) {
-                map.put(label.trim().toUpperCase(Locale.ROOT), i);
-            }
-            String name = metaData.getColumnName(i);
-            if (name != null && !name.trim().isEmpty()) {
-                map.putIfAbsent(name.trim().toUpperCase(Locale.ROOT), i);
-            }
+    private static Object readNumericValue(ResultSet rs, int index, int precision, int scale) throws SQLException {
+        if (scale == 0 && precision > 0 && precision <= 9) {
+            return readNullableInt(rs, index);
         }
-        return map;
+        if (scale == 0 && precision > 9 && precision <= 18) {
+            return readNullableLong(rs, index);
+        }
+        return rs.getBigDecimal(index);
     }
 
     private static Long readNullableLong(ResultSet rs, int index) throws SQLException {
@@ -200,86 +241,12 @@ public final class JdbcBindingHelper {
         return rs.wasNull() ? null : value;
     }
 
-    private static BigDecimal toBigDecimal(Object value) {
-        if (value == null) {
-            return null;
+    private static int resolveSqlType(Map<String, Integer> sqlTypes, String columnName) {
+        if (sqlTypes == null) {
+            return Types.VARCHAR;
         }
-        if (value instanceof BigDecimal) {
-            return (BigDecimal) value;
-        }
-        if (value instanceof Number) {
-            return BigDecimal.valueOf(((Number) value).longValue());
-        }
-        return new BigDecimal(value.toString());
-    }
-
-    private static Long toLong(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof Number) {
-            return ((Number) value).longValue();
-        }
-        return Long.valueOf(value.toString());
-    }
-
-    private static Integer toInteger(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof Number) {
-            return ((Number) value).intValue();
-        }
-        return Integer.valueOf(value.toString());
-    }
-
-    private static String toStringValue(Object value) {
-        return value == null ? null : value.toString();
-    }
-
-    private static void setNullableBigDecimal(PreparedStatement ps, int targetIndex, BigDecimal value)
-            throws SQLException {
-        if (value == null) {
-            ps.setNull(targetIndex, Types.NUMERIC);
-        } else {
-            ps.setBigDecimal(targetIndex, value);
-        }
-    }
-
-    private static void setNullableString(PreparedStatement ps, int targetIndex, String value)
-            throws SQLException {
-        if (value == null) {
-            ps.setNull(targetIndex, Types.VARCHAR);
-        } else {
-            ps.setString(targetIndex, value);
-        }
-    }
-
-    private static void setNullableTimestamp(PreparedStatement ps, int targetIndex, Timestamp value)
-            throws SQLException {
-        if (value == null) {
-            ps.setNull(targetIndex, Types.TIMESTAMP);
-        } else {
-            ps.setTimestamp(targetIndex, value);
-        }
-    }
-
-    private static void setNullableLong(PreparedStatement ps, int targetIndex, Long value)
-            throws SQLException {
-        if (value == null) {
-            ps.setNull(targetIndex, Types.NUMERIC);
-        } else {
-            ps.setLong(targetIndex, value);
-        }
-    }
-
-    private static void setNullableInt(PreparedStatement ps, int targetIndex, Integer value)
-            throws SQLException {
-        if (value == null) {
-            ps.setNull(targetIndex, Types.NUMERIC);
-        } else {
-            ps.setInt(targetIndex, value);
-        }
+        Integer type = sqlTypes.get(columnName);
+        return type != null ? type : Types.VARCHAR;
     }
 
 }

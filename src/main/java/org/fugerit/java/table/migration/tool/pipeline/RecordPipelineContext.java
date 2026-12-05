@@ -1,7 +1,9 @@
 package org.fugerit.java.table.migration.tool.pipeline;
 
 import java.sql.Connection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import org.fugerit.java.table.migration.tool.MigrationConfig;
@@ -16,6 +18,7 @@ public final class RecordPipelineContext {
     private final Connection destinationConnection;
     private final Connection sourceWriteConnection;
     private final boolean batchMode;
+    private final Map<String, Integer> columnTypes;
     private final Map<String, Object> attributes = new HashMap<>();
 
     private RecordPipelineContext(Builder builder) {
@@ -25,6 +28,9 @@ public final class RecordPipelineContext {
                 ? builder.sourceWriteConnection
                 : builder.destinationConnection;
         this.batchMode = builder.batchMode;
+        this.columnTypes = builder.columnTypes == null
+                ? Collections.emptyMap()
+                : Collections.unmodifiableMap(new LinkedHashMap<>(builder.columnTypes));
     }
 
     public static Builder builder() {
@@ -51,6 +57,10 @@ public final class RecordPipelineContext {
         return batchMode;
     }
 
+    public Map<String, Integer> getColumnTypes() {
+        return columnTypes;
+    }
+
     public Object getAttribute(String key) {
         Objects.requireNonNull(key, "key must not be null");
         return attributes.get(key);
@@ -67,6 +77,7 @@ public final class RecordPipelineContext {
         private Connection destinationConnection;
         private Connection sourceWriteConnection;
         private boolean batchMode;
+        private Map<String, Integer> columnTypes;
 
         private Builder() {
         }
@@ -88,6 +99,11 @@ public final class RecordPipelineContext {
 
         public Builder batchMode(boolean batchMode) {
             this.batchMode = batchMode;
+            return this;
+        }
+
+        public Builder columnTypes(Map<String, Integer> columnTypes) {
+            this.columnTypes = columnTypes;
             return this;
         }
 

@@ -265,13 +265,72 @@ class TableMigrationServiceTest {
                         + " SET CUSTOM_KEY = 'K-' || CAST(ID AS VARCHAR(30))");
             }
 
-            TableMigrationService service = new TableMigrationService(config, cf);
+            RecordPipeline pipeline = RecordPipeline.builder()
+                    .addFilter(new DeleteSourceRecordFilter(config.getSourceTable(), config.getDeleteKey()))
+                    .addTransformer((record, ctx) -> record.withoutColumn("CUSTOM_KEY"))
+                    .writer(new JdbcBatchRecordWriter(config.getTargetTable()))
+                    .build();
+
+            TableMigrationService service = new TableMigrationService(config, cf, null, pipeline);
             MigrationResult result = service.migrate();
 
             assertEquals(3L, result.getMigratedRecords());
             assertEquals(2L, result.getCommittedBatches());
             assertEquals(0L, countRows(cf, MigrationQueries.TABLE_SOURCE));
             assertEquals(3L, countRows(cf, MigrationQueries.TABLE_HISTORY));
+        }
+    }
+
+    @Test
+    void shouldMigrateArbitraryCustomTableSchemaDrivenBySourceQuery() throws Exception {
+        String sourceTable = "APP_DATA.CUSTOM_ORDERS";
+        String targetTable = "APP_DATA.CUSTOM_ORDERS_ARCHIVE";
+        String sourceQuery = "SELECT ORDER_CODE, AMOUNT, CREATED_AT, STATUS FROM " + sourceTable;
+
+        MigrationConfig config = newIsolatedConfigBuilder(2, 2)
+                .sourceQuery(sourceQuery)
+                .sourceTable(sourceTable)
+                .targetTable(targetTable)
+                .deleteKey("ORDER_CODE")
+                .build();
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            try (Connection conn = cf.getConnection(); Statement stmt = conn.createStatement()) {
+                stmt.execute("CREATE SCHEMA IF NOT EXISTS APP_DATA");
+                stmt.execute("CREATE TABLE " + sourceTable
+                        + " (ORDER_CODE VARCHAR2(50) PRIMARY KEY, AMOUNT NUMBER(12,2), CREATED_AT DATE, STATUS NUMBER(4,0))");
+                stmt.execute("CREATE TABLE " + targetTable
+                        + " (ORDER_CODE VARCHAR2(50) PRIMARY KEY, AMOUNT NUMBER(12,2), CREATED_AT DATE, STATUS NUMBER(4,0))");
+                stmt.execute("INSERT INTO " + sourceTable
+                        + " VALUES ('ORD-1', 99.50, TIMESTAMP '2026-01-01 10:00:00', 1)");
+                stmt.execute("INSERT INTO " + sourceTable
+                        + " VALUES ('ORD-2', NULL, TIMESTAMP '2026-01-02 12:30:00', 2)");
+            }
+
+            TableMigrationService service = new TableMigrationService(config, cf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(2L, result.getMigratedRecords());
+            assertEquals(1L, result.getCommittedBatches());
+            assertEquals(0L, countRows(cf, sourceTable));
+            assertEquals(2L, countRows(cf, targetTable));
+
+            try (Connection conn = cf.getConnection();
+                    PreparedStatement ps = conn.prepareStatement(
+                            "SELECT ORDER_CODE, AMOUNT, CREATED_AT, STATUS FROM " + targetTable
+                                    + " ORDER BY ORDER_CODE");
+                    ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals("ORD-1", rs.getString(1));
+                assertEquals(new BigDecimal("99.50"), rs.getBigDecimal(2));
+                assertEquals(Timestamp.valueOf("2026-01-01 10:00:00"), rs.getTimestamp(3));
+                assertEquals(1, rs.getInt(4));
+
+                assertTrue(rs.next());
+                assertEquals("ORD-2", rs.getString(1));
+                assertNull(rs.getBigDecimal(2));
+                assertEquals(Timestamp.valueOf("2026-01-02 12:30:00"), rs.getTimestamp(3));
+                assertEquals(2, rs.getInt(4));
+            }
         }
     }
 

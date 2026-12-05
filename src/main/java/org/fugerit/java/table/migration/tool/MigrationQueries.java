@@ -1,5 +1,6 @@
 package org.fugerit.java.table.migration.tool;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -7,10 +8,16 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
- * Centralized SQL statements, column definitions, and SQL identifier validation for the
- * table history migration.
- * All statements use standard ANSI SQL and parameterized placeholders so they run without
- * modification on both H2 (Oracle compatibility mode) and Oracle Database.
+ * Centralized SQL identifier validation, dynamic SQL builders, and default demo schema
+ * constants for the table migration tool.
+ *
+ * <p>
+ * Runtime column resolution and destination {@code INSERT} statement generation are driven
+ * dynamically by the configured source {@code SELECT} query metadata and the records flowing
+ * through the pipeline. The {@code TABLE_SOURCE}, {@code TABLE_HISTORY}, and
+ * {@code REQUIRED_COLUMNS} constants are provided as defaults for the bundled demo schema
+ * ({@code sql/schema.sql}).
+ * </p>
  */
 public final class MigrationQueries {
 
@@ -24,6 +31,9 @@ public final class MigrationQueries {
     public static final String TABLE_HISTORY = "APP_DATA.OPERATION_LOG_HISTORY";
     public static final String DEFAULT_DELETE_KEY = "id";
 
+    /**
+     * Default column list for the bundled demo schema ({@code sql/schema.sql}).
+     */
     public static final List<String> REQUIRED_COLUMNS = Collections.unmodifiableList(Arrays.asList(
             "ID", "EXTERNAL_OP_ID", "TRANSACTION_ID", "START_TIME", "END_TIME",
             "TENANT_ID", "OUTCOME_CODE", "HTTP_URL", "HTTP_METHOD", "HTTP_STATUS",
@@ -34,7 +44,7 @@ public final class MigrationQueries {
 
     public static final String SELECT_SOURCE_SQL = "SELECT " + HISTORY_COLUMNS + " FROM " + TABLE_SOURCE;
 
-    public static final String INSERT_HISTORY_SQL = buildInsertSql(TABLE_HISTORY);
+    public static final String INSERT_HISTORY_SQL = buildInsertSql(TABLE_HISTORY, REQUIRED_COLUMNS);
 
     public static final String DELETE_SOURCE_SQL = buildDeleteSql(TABLE_SOURCE, DEFAULT_DELETE_KEY);
 
@@ -81,12 +91,33 @@ public final class MigrationQueries {
     }
 
     /**
-     * Builds the parameterized INSERT statement targeting the given validated table name.
+     * Builds a parameterized INSERT statement targeting the given validated table name
+     * using the default demo schema columns.
      */
     public static String buildInsertSql(String targetTable) {
+        return buildInsertSql(targetTable, REQUIRED_COLUMNS);
+    }
+
+    /**
+     * Builds a parameterized INSERT statement targeting the given validated table name
+     * for the supplied list of validated column names.
+     */
+    public static String buildInsertSql(String targetTable, List<String> columns) {
         String safeTargetTable = validateTableName(targetTable);
-        return "INSERT INTO " + safeTargetTable + " (" + HISTORY_COLUMNS + ") "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        if (columns == null || columns.isEmpty()) {
+            throw new IllegalArgumentException("columns must not be null or empty");
+        }
+        List<String> safeColumns = new ArrayList<>(columns.size());
+        StringBuilder placeholders = new StringBuilder();
+        for (int i = 0; i < columns.size(); i++) {
+            safeColumns.add(validateColumnName(columns.get(i)).toUpperCase(Locale.ROOT));
+            if (i > 0) {
+                placeholders.append(", ");
+            }
+            placeholders.append('?');
+        }
+        return "INSERT INTO " + safeTargetTable + " (" + String.join(", ", safeColumns) + ") "
+                + "VALUES (" + placeholders + ")";
     }
 
     /**

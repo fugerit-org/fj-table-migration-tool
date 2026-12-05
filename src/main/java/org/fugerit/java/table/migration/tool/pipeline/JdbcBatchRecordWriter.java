@@ -3,33 +3,45 @@ package org.fugerit.java.table.migration.tool.pipeline;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 import org.fugerit.java.table.migration.tool.JdbcBindingHelper;
 import org.fugerit.java.table.migration.tool.MigrationQueries;
 
 /**
  * JDBC {@link RecordWriter} that inserts destination {@link MigrationRecord}s into the
- * configured target table, supporting both batched and immediate single-record execution.
+ * configured target table. Target columns and the {@code INSERT} statement are derived
+ * dynamically from the incoming record (or an explicitly supplied column list), supporting
+ * both batched and immediate single-record execution.
  */
 public final class JdbcBatchRecordWriter implements RecordWriter {
 
     private final String targetTable;
-    private final String insertSql;
+    private final List<String> configuredColumns;
+    private List<String> activeColumns;
+    private String activeInsertSql;
     private Connection preparedConnection;
     private PreparedStatement insertStatement;
     private int pendingBatchCount;
 
     public JdbcBatchRecordWriter(String targetTable) {
+        this(targetTable, null);
+    }
+
+    public JdbcBatchRecordWriter(String targetTable, List<String> targetColumns) {
         this.targetTable = MigrationQueries.validateTableName(targetTable);
-        this.insertSql = MigrationQueries.buildInsertSql(this.targetTable);
+        this.configuredColumns = targetColumns == null ? null : normalizeColumns(targetColumns);
     }
 
     @Override
     public void write(MigrationRecord destinationRecord, RecordPipelineContext context) throws SQLException {
         Objects.requireNonNull(destinationRecord, "destinationRecord must not be null");
         Objects.requireNonNull(context, "context must not be null");
-        PreparedStatement ps = ensurePreparedStatement(context.getDestinationConnection());
-        JdbcBindingHelper.bindInsert(destinationRecord, ps);
+        List<String> columns = resolveColumns(destinationRecord);
+        PreparedStatement ps = ensurePreparedStatement(context.getDestinationConnection(), columns);
+        JdbcBindingHelper.bindInsert(destinationRecord, activeColumns, context.getColumnTypes(), ps);
         if (context.isBatchMode()) {
             ps.addBatch();
             pendingBatchCount++;
@@ -56,6 +68,8 @@ public final class JdbcBatchRecordWriter implements RecordWriter {
     public void close() throws SQLException {
         pendingBatchCount = 0;
         preparedConnection = null;
+        activeColumns = null;
+        activeInsertSql = null;
         if (insertStatement != null) {
             PreparedStatement toClose = insertStatement;
             insertStatement = null;
@@ -68,19 +82,46 @@ public final class JdbcBatchRecordWriter implements RecordWriter {
     }
 
     public String getInsertSql() {
-        return insertSql;
+        return activeInsertSql;
     }
 
-    private PreparedStatement ensurePreparedStatement(Connection connection) throws SQLException {
+    private List<String> resolveColumns(MigrationRecord destinationRecord) throws SQLException {
+        if (configuredColumns != null) {
+            return configuredColumns;
+        }
+        if (destinationRecord.asMap().isEmpty()) {
+            throw new SQLException("Destination record has no columns to insert into " + targetTable);
+        }
+        return new ArrayList<>(destinationRecord.asMap().keySet());
+    }
+
+    private PreparedStatement ensurePreparedStatement(Connection connection, List<String> columns)
+            throws SQLException {
         if (connection == null) {
             throw new SQLException("Destination connection must not be null");
         }
-        if (insertStatement == null || preparedConnection != connection) {
+        if (insertStatement == null || preparedConnection != connection || !columns.equals(activeColumns)) {
+            if (pendingBatchCount > 0) {
+                throw new SQLException("Cannot change destination column layout while a batch is pending");
+            }
             close();
-            insertStatement = connection.prepareStatement(insertSql);
+            activeColumns = Collections.unmodifiableList(new ArrayList<>(columns));
+            activeInsertSql = MigrationQueries.buildInsertSql(targetTable, activeColumns);
+            insertStatement = connection.prepareStatement(activeInsertSql);
             preparedConnection = connection;
         }
         return insertStatement;
+    }
+
+    private static List<String> normalizeColumns(List<String> columns) {
+        if (columns.isEmpty()) {
+            throw new IllegalArgumentException("targetColumns must not be empty");
+        }
+        List<String> normalized = new ArrayList<>(columns.size());
+        for (String col : columns) {
+            normalized.add(MigrationRecord.normalizeKey(MigrationQueries.validateColumnName(col)));
+        }
+        return Collections.unmodifiableList(normalized);
     }
 
 }
