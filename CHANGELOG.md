@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-05
+
 ### Added
 
 - Programmatic embedded library API (`TableMigrationHelper` and `MigrationConfig.forExternalConnectionFactory(...)`) accepting `Properties`, `InputStream`, `File`, `Path`, or `MigrationConfig` with caller-owned single or dual external `ConnectionFactory` instances, plus embedded usage guide (`docs/LIBRARY_USAGE.md`)
@@ -14,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional decoupled destination datasource configuration (`db.dest.*`), defaulting to the source `ConnectionFactory` when omitted
 - Configurable post-processing source deletion filter (`DeleteSourceRecordFilter`) with `db.delete.enabled`, `db.delete.key` (default `id`), and `db.source.table`
 - Optional `db.shrink.*` pre-processing filter (`ShrinkFieldRecordFilter`, `ShrinkConfig`, `ShrinkMode`) to truncate (`cut`) or filter (`ignore`) oversized text and CLOB values into size-constrained `VARCHAR` columns, with configurable `db.shrink.enabled` (`true` / `1`), `db.shrink.fields`, `db.shrink.size`, `db.shrink.mode`, and `db.shrink.mode.ignore.message`
+- Initial standalone Java 8 batch migration tool (`fj-table-migration-tool`) with streaming JDBC reads, batched transactional writes/deletes, Fugerit `ConnectionFactory` and `ArgUtils` integration, H2 demo schema/data (`--init-demo`), and Oracle packaging profile (`-Poracle`)
+- Maven build/test and SonarCloud GitHub Actions workflow, badges, and updated `CONTRIBUTING.md`
 
 ### Changed
 
@@ -28,12 +32,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prevented `ORA-00942` when deleting from custom source tables without an explicit `db.source.table` property
 - Normalized `CLOB`/`NCLOB` context SQL types to `VARCHAR`/`NVARCHAR` for shrunk fields to ensure safe `NULL` binding on `VARCHAR` targets
 
-## [1.0.0-rc.1] - 2026-12-05
 
-### Added
-
-- Initial standalone Java 8 batch migration tool (`fj-table-migration-tool`) with streaming JDBC reads, batched transactional writes/deletes, Fugerit `ConnectionFactory` and `ArgUtils` integration, H2 demo schema/data (`--init-demo`), and Oracle packaging profile (`-Poracle`)
-- Maven build/test and SonarCloud GitHub Actions workflow, badges, and updated `CONTRIBUTING.md`
-
-[unreleased]: https://github.com/fugerit-org/fj-table-migration-tool/compare/v1.0.0-rc.1...HEAD
-[1.0.0-rc.1]: https://github.com/fugerit-org/fj-table-migration-tool/releases/tag/v1.0.0-rc.1
