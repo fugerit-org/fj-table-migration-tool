@@ -1,0 +1,479 @@
+package org.fugerit.java.table.migration.tool;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.util.HashSet;
+import java.util.Properties;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.fugerit.java.core.db.connect.ConnectionFactory;
+import org.fugerit.java.core.db.connect.ConnectionFactoryCloseable;
+import org.fugerit.java.core.db.connect.ConnectionFactoryImpl;
+import org.fugerit.java.core.db.dao.DAOException;
+import org.junit.jupiter.api.Test;
+
+class TableMigrationServiceTest {
+
+    private MigrationConfig.Builder newIsolatedConfigBuilder(int batchSize, int fetchSize) {
+        String dbName = "migration_test_" + UUID.randomUUID().toString().replace("-", "");
+        return MigrationConfig.builder()
+                .cfMode(ConnectionFactoryImpl.PROP_CF_MODE_DC)
+                .jdbcUrl("jdbc:h2:mem:" + dbName + ";MODE=Oracle;DB_CLOSE_DELAY=-1")
+                .username("sa")
+                .password("")
+                .driverClassName("org.h2.Driver")
+                .batchSize(batchSize)
+                .fetchSize(fetchSize);
+    }
+
+    private MigrationConfig newIsolatedConfig(int batchSize, int fetchSize) {
+        return newIsolatedConfigBuilder(batchSize, fetchSize).build();
+    }
+
+    private ConnectionFactoryCloseable createH2ConnectionFactory(MigrationConfig config) throws DAOException {
+        Properties props = new Properties();
+        props.setProperty(ConnectionFactoryImpl.PROP_CF_MODE, ConnectionFactoryImpl.PROP_CF_MODE_DC);
+        props.setProperty(ConnectionFactoryImpl.PROP_CF_MODE_DC_DRV, config.getDriverClassName());
+        props.setProperty(ConnectionFactoryImpl.PROP_CF_MODE_DC_URL, config.getJdbcUrl());
+        props.setProperty(ConnectionFactoryImpl.PROP_CF_MODE_DC_USR, config.getUsername());
+        props.setProperty(ConnectionFactoryImpl.PROP_CF_MODE_DC_PWD, config.getPassword());
+        return ConnectionFactoryImpl.wrap(ConnectionFactoryImpl.newInstance(props));
+    }
+
+    @Test
+    void shouldMigrateSampleDataWithAllColumnsAndNullsPreserved() throws Exception {
+        MigrationConfig config = newIsolatedConfig(500, 500);
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SCHEMA_SCRIPT);
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SAMPLE_DATA_SCRIPT);
+
+            assertEquals(3L, countRows(cf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(0L, countRows(cf, MigrationQueries.TABLE_HISTORY));
+
+            TableMigrationService service = new TableMigrationService(config, cf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(3L, result.getMigratedRecords());
+            assertEquals(1L, result.getCommittedBatches());
+            assertEquals(0L, countRows(cf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(3L, countRows(cf, MigrationQueries.TABLE_HISTORY));
+
+            try (Connection conn = cf.getConnection();
+                    PreparedStatement ps = conn.prepareStatement(
+                            "SELECT " + MigrationQueries.HISTORY_COLUMNS + " FROM " + MigrationQueries.TABLE_HISTORY
+                                    + " ORDER BY ID");
+                    ResultSet rs = ps.executeQuery()) {
+
+                assertTrue(rs.next());
+                assertEquals(new BigDecimal("10000000000000000001"), rs.getBigDecimal(MigrationQueries.COL_ID));
+                assertEquals("EXT-OP-001", rs.getString(MigrationQueries.COL_EXTERNAL_OP_ID));
+                assertEquals("TXN-2026-0001", rs.getString(MigrationQueries.COL_TRANSACTION_ID));
+                assertEquals(Timestamp.valueOf("2026-01-10 08:15:30"), rs.getTimestamp(MigrationQueries.COL_START_TIME));
+                assertEquals(Timestamp.valueOf("2026-01-10 08:15:32"), rs.getTimestamp(MigrationQueries.COL_END_TIME));
+                assertEquals(58091L, rs.getLong(MigrationQueries.COL_TENANT_ID));
+                assertEquals(0, rs.getInt(MigrationQueries.COL_OUTCOME_CODE));
+                assertEquals("https://api.example.com/v1/orders/create",
+                        rs.getString(MigrationQueries.COL_HTTP_URL));
+                assertEquals("POST", rs.getString(MigrationQueries.COL_HTTP_METHOD));
+                assertEquals(200, rs.getInt(MigrationQueries.COL_HTTP_STATUS));
+                assertEquals("operator.1", rs.getString(MigrationQueries.COL_USERNAME));
+                assertEquals("Order created successfully", rs.getString(MigrationQueries.COL_NOTES));
+                assertNull(rs.getString(MigrationQueries.COL_ERROR_MESSAGE));
+                assertEquals(1, rs.getInt(MigrationQueries.COL_ARCHIVE_MODE));
+                assertEquals("DEMO-WEB-CLIENT", rs.getString(MigrationQueries.COL_APP_NAME));
+                assertEquals("2.4.1", rs.getString(MigrationQueries.COL_LIB_VERSION));
+                assertEquals("1.8.0", rs.getString(MigrationQueries.COL_SERVICE_VERSION));
+                assertEquals(1001L, rs.getLong(MigrationQueries.COL_OPERATION_TYPE_ID));
+
+                assertTrue(rs.next());
+                assertEquals(new BigDecimal("10000000000000000002"), rs.getBigDecimal(MigrationQueries.COL_ID));
+                assertEquals(3000000001L, rs.getLong(MigrationQueries.COL_TENANT_ID));
+                assertEquals("ERR_VALIDATION_FAILED", rs.getString(MigrationQueries.COL_ERROR_MESSAGE));
+                assertEquals(3000000099L, rs.getLong(MigrationQueries.COL_OPERATION_TYPE_ID));
+
+                assertTrue(rs.next());
+                assertEquals(new BigDecimal("10000000000000000003"), rs.getBigDecimal(MigrationQueries.COL_ID));
+                assertNull(rs.getString(MigrationQueries.COL_EXTERNAL_OP_ID));
+                assertNull(rs.getString(MigrationQueries.COL_TRANSACTION_ID));
+                assertNull(rs.getObject(MigrationQueries.COL_TENANT_ID));
+                assertNull(rs.getObject(MigrationQueries.COL_OUTCOME_CODE));
+                assertNull(rs.getString(MigrationQueries.COL_USERNAME));
+                assertNull(rs.getString(MigrationQueries.COL_NOTES));
+                assertNull(rs.getString(MigrationQueries.COL_ERROR_MESSAGE));
+                assertNull(rs.getObject(MigrationQueries.COL_ARCHIVE_MODE));
+                assertNull(rs.getString(MigrationQueries.COL_APP_NAME));
+                assertNull(rs.getString(MigrationQueries.COL_LIB_VERSION));
+                assertNull(rs.getString(MigrationQueries.COL_SERVICE_VERSION));
+                assertNull(rs.getObject(MigrationQueries.COL_OPERATION_TYPE_ID));
+            }
+        }
+    }
+
+    @Test
+    void shouldMigrateOnlyFilteredRowsUsingCustomSourceQueryAndCustomTargetTable() throws Exception {
+        String customTarget = "APP_DATA.OPERATION_LOG_HISTORY_ARCHIVE";
+        String filteredQuery = "SELECT TRANSACTION_ID, ID, EXTERNAL_OP_ID, START_TIME, END_TIME, "
+                + "TENANT_ID, OUTCOME_CODE, HTTP_URL, HTTP_METHOD, HTTP_STATUS, USERNAME, NOTES, ERROR_MESSAGE, "
+                + "ARCHIVE_MODE, APP_NAME, LIB_VERSION, SERVICE_VERSION, OPERATION_TYPE_ID "
+                + "FROM APP_DATA.OPERATION_LOG WHERE END_TIME < TIMESTAMP '2026-01-11 00:00:00'";
+
+        MigrationConfig config = newIsolatedConfigBuilder(500, 500)
+                .sourceQuery(filteredQuery)
+                .targetTable(customTarget)
+                .build();
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SCHEMA_SCRIPT);
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SAMPLE_DATA_SCRIPT);
+
+            try (Connection conn = cf.getConnection(); Statement stmt = conn.createStatement()) {
+                stmt.execute("CREATE TABLE " + customTarget + " AS SELECT * FROM " + MigrationQueries.TABLE_HISTORY
+                        + " WHERE 1 = 0");
+            }
+
+            TableMigrationService service = new TableMigrationService(config, cf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(2L, result.getMigratedRecords());
+            assertEquals(1L, result.getCommittedBatches());
+            assertEquals(1L, countRows(cf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(0L, countRows(cf, MigrationQueries.TABLE_HISTORY));
+            assertEquals(2L, countRows(cf, customTarget));
+
+            Set<BigDecimal> remainingSourceIds = fetchIds(cf, MigrationQueries.TABLE_SOURCE);
+            Set<BigDecimal> archivedIds = fetchIds(cf, customTarget);
+            assertTrue(remainingSourceIds.contains(new BigDecimal("10000000000000000003")));
+            assertTrue(archivedIds.contains(new BigDecimal("10000000000000000001")));
+            assertTrue(archivedIds.contains(new BigDecimal("10000000000000000002")));
+            assertFalse(archivedIds.contains(new BigDecimal("10000000000000000003")));
+        }
+    }
+
+    @Test
+    void shouldFailFastWhenCustomSourceQueryOmitsRequiredIdColumn() throws Exception {
+        String invalidQuery = "SELECT EXTERNAL_OP_ID, TRANSACTION_ID FROM APP_DATA.OPERATION_LOG";
+        MigrationConfig config = newIsolatedConfigBuilder(500, 500)
+                .sourceQuery(invalidQuery)
+                .build();
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SCHEMA_SCRIPT);
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SAMPLE_DATA_SCRIPT);
+
+            TableMigrationService service = new TableMigrationService(config, cf);
+            SQLException ex = assertThrows(SQLException.class, service::migrate);
+            assertTrue(ex.getMessage().contains("ID"));
+            assertEquals(3L, countRows(cf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(0L, countRows(cf, MigrationQueries.TABLE_HISTORY));
+        }
+    }
+
+    @Test
+    void shouldFailWhenConfiguredDriverClassDoesNotExist() {
+        MigrationConfig config = newIsolatedConfigBuilder(500, 500)
+                .driverClassName("com.example.NonExistentJdbcDriver")
+                .build();
+
+        assertThrows(DAOException.class, config::createConnectionFactory);
+    }
+
+    @Test
+    void shouldMigrateMultipleBatchesAndIgnoreExtraSourceColumns() throws Exception {
+        MigrationConfig config = newIsolatedConfig(500, 200);
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SCHEMA_SCRIPT);
+
+            try (Connection conn = cf.getConnection(); Statement stmt = conn.createStatement()) {
+                stmt.execute("ALTER TABLE " + MigrationQueries.TABLE_SOURCE + " ADD COLUMN EXTRA_PAYLOAD VARCHAR2(200)");
+            }
+
+            int totalRows = 1234;
+            insertSyntheticRows(cf, totalRows, true);
+            assertEquals(totalRows, countRows(cf, MigrationQueries.TABLE_SOURCE));
+
+            TableMigrationService service = new TableMigrationService(config, cf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(totalRows, result.getMigratedRecords());
+            assertEquals(3L, result.getCommittedBatches());
+            assertEquals(0L, countRows(cf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(totalRows, countRows(cf, MigrationQueries.TABLE_HISTORY));
+        }
+    }
+
+    @Test
+    void shouldLogProgressAtConfiguredIntervalAndRejectNonPositiveInterval() throws Exception {
+        assertEquals(100_000L, TableMigrationService.DEFAULT_PROGRESS_LOG_INTERVAL);
+
+        MigrationConfig config = newIsolatedConfig(300, 200);
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            assertThrows(IllegalArgumentException.class, () -> new TableMigrationService(config, cf, 0L));
+            assertThrows(IllegalArgumentException.class, () -> new TableMigrationService(config, cf, -100L));
+
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SCHEMA_SCRIPT);
+            int totalRows = 1234;
+            insertSyntheticRows(cf, totalRows, false);
+
+            TableMigrationService service = new TableMigrationService(config, cf, 500L);
+            MigrationResult result = service.migrate();
+
+            assertEquals(totalRows, result.getMigratedRecords());
+            assertEquals(5L, result.getCommittedBatches());
+            assertEquals(0L, countRows(cf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(totalRows, countRows(cf, MigrationQueries.TABLE_HISTORY));
+        }
+    }
+
+    @Test
+    void shouldHandleEmptySourceTable() throws Exception {
+        MigrationConfig config = newIsolatedConfig(500, 500);
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SCHEMA_SCRIPT);
+
+            TableMigrationService service = new TableMigrationService(config, cf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(0L, result.getMigratedRecords());
+            assertEquals(0L, result.getCommittedBatches());
+            assertEquals(0L, countRows(cf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(0L, countRows(cf, MigrationQueries.TABLE_HISTORY));
+        }
+    }
+
+    @Test
+    void shouldRollbackFailedBatchOnInsertConstraintViolation() throws Exception {
+        MigrationConfig config = newIsolatedConfig(5, 5);
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SCHEMA_SCRIPT);
+            insertSyntheticRows(cf, 12, false);
+
+            try (Connection conn = cf.getConnection();
+                    PreparedStatement ps = conn.prepareStatement(MigrationQueries.INSERT_HISTORY_SQL)) {
+                bindSyntheticRow(ps, 8, false);
+                ps.executeUpdate();
+            }
+
+            TableMigrationService service = new TableMigrationService(config, cf);
+            assertThrows(SQLException.class, service::migrate);
+
+            Set<BigDecimal> sourceIds = fetchIds(cf, MigrationQueries.TABLE_SOURCE);
+            Set<BigDecimal> historyIds = fetchIds(cf, MigrationQueries.TABLE_HISTORY);
+
+            assertEquals(7, sourceIds.size());
+            assertEquals(6, historyIds.size());
+
+            Set<BigDecimal> intersection = new HashSet<>(sourceIds);
+            intersection.retainAll(historyIds);
+            assertEquals(1, intersection.size());
+            assertTrue(intersection.contains(BigDecimal.valueOf(8)));
+        }
+    }
+
+    @Test
+    void shouldAtomicallyRollbackInsertAndDeleteOnSimulatedDeleteFailure() throws Exception {
+        MigrationConfig config = newIsolatedConfig(5, 5);
+        try (ConnectionFactoryCloseable baseCf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(baseCf, TableMigrationApp.SCHEMA_SCRIPT);
+            insertSyntheticRows(baseCf, 12, false);
+
+            AtomicInteger connectionCounter = new AtomicInteger(0);
+            AtomicInteger deleteBatchAttempts = new AtomicInteger(0);
+            ConnectionFactory faultInjectingCf = new ConnectionFactoryImpl() {
+                @Override
+                public Connection getConnection() throws DAOException {
+                    Connection realConn = baseCf.getConnection();
+                    if (connectionCounter.incrementAndGet() == 2) {
+                        return wrapWriteConnectionToFailOnSecondDeleteBatch(realConn, deleteBatchAttempts);
+                    }
+                    return realConn;
+                }
+            };
+
+            TableMigrationService service = new TableMigrationService(config, faultInjectingCf);
+            SQLException ex = assertThrows(SQLException.class, service::migrate);
+            assertTrue(ex.getMessage().contains("Simulated DELETE batch failure"));
+
+            Set<BigDecimal> sourceIds = fetchIds(baseCf, MigrationQueries.TABLE_SOURCE);
+            Set<BigDecimal> historyIds = fetchIds(baseCf, MigrationQueries.TABLE_HISTORY);
+
+            assertEquals(7, sourceIds.size());
+            assertEquals(5, historyIds.size());
+
+            Set<BigDecimal> overlap = new HashSet<>(sourceIds);
+            overlap.retainAll(historyIds);
+            assertTrue(overlap.isEmpty(), "No ID should exist in both SOURCE and HISTORY after rollback");
+
+            Set<BigDecimal> union = new HashSet<>(sourceIds);
+            union.addAll(historyIds);
+            assertEquals(12, union.size(), "All 12 IDs must be preserved across SOURCE and HISTORY");
+        }
+    }
+
+    @Test
+    void shouldAcceptOracleStyleSuccessNoInfoBatchCounts() throws Exception {
+        MigrationConfig config = newIsolatedConfig(4, 4);
+        try (ConnectionFactoryCloseable baseCf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(baseCf, TableMigrationApp.SCHEMA_SCRIPT);
+            insertSyntheticRows(baseCf, 10, false);
+
+            AtomicInteger connectionCounter = new AtomicInteger(0);
+            ConnectionFactory oracleBatchSimCf = new ConnectionFactoryImpl() {
+                @Override
+                public Connection getConnection() throws DAOException {
+                    Connection realConn = baseCf.getConnection();
+                    if (connectionCounter.incrementAndGet() == 2) {
+                        return wrapWriteConnectionWithSuccessNoInfo(realConn);
+                    }
+                    return realConn;
+                }
+            };
+
+            TableMigrationService service = new TableMigrationService(config, oracleBatchSimCf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(10L, result.getMigratedRecords());
+            assertEquals(3L, result.getCommittedBatches());
+            assertEquals(0L, countRows(baseCf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(10L, countRows(baseCf, MigrationQueries.TABLE_HISTORY));
+        }
+    }
+
+    private void insertSyntheticRows(ConnectionFactory cf, int count, boolean includeExtraPayload)
+            throws SQLException, DAOException {
+        String sql = includeExtraPayload
+                ? "INSERT INTO " + MigrationQueries.TABLE_SOURCE + " (" + MigrationQueries.HISTORY_COLUMNS
+                        + ", EXTRA_PAYLOAD) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                : "INSERT INTO " + MigrationQueries.TABLE_SOURCE + " (" + MigrationQueries.HISTORY_COLUMNS
+                        + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+
+        try (Connection conn = cf.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            conn.setAutoCommit(false);
+            for (int i = 1; i <= count; i++) {
+                bindSyntheticRow(ps, i, includeExtraPayload);
+                ps.addBatch();
+                if (i % 500 == 0) {
+                    ps.executeBatch();
+                }
+            }
+            ps.executeBatch();
+            conn.commit();
+        }
+    }
+
+    private void bindSyntheticRow(PreparedStatement ps, int index, boolean includeExtraPayload) throws SQLException {
+        ps.setBigDecimal(MigrationQueries.COL_ID, BigDecimal.valueOf(index));
+        ps.setString(MigrationQueries.COL_EXTERNAL_OP_ID, "OP-" + index);
+        ps.setString(MigrationQueries.COL_TRANSACTION_ID, "TXN-" + index);
+        ps.setTimestamp(MigrationQueries.COL_START_TIME, Timestamp.valueOf("2026-02-01 10:00:00"));
+        ps.setTimestamp(MigrationQueries.COL_END_TIME, Timestamp.valueOf("2026-02-01 10:00:01"));
+        ps.setLong(MigrationQueries.COL_TENANT_ID, 10000L + index);
+        ps.setInt(MigrationQueries.COL_OUTCOME_CODE, 0);
+        ps.setString(MigrationQueries.COL_HTTP_URL, "https://api.example.com/v1/operations/" + index);
+        ps.setString(MigrationQueries.COL_HTTP_METHOD, "POST");
+        ps.setInt(MigrationQueries.COL_HTTP_STATUS, 200);
+        ps.setString(MigrationQueries.COL_USERNAME, "user-" + index);
+        ps.setString(MigrationQueries.COL_NOTES, "note-" + index);
+        ps.setString(MigrationQueries.COL_ERROR_MESSAGE, null);
+        ps.setInt(MigrationQueries.COL_ARCHIVE_MODE, 1);
+        ps.setString(MigrationQueries.COL_APP_NAME, "DEMO-APP");
+        ps.setString(MigrationQueries.COL_LIB_VERSION, "1.0.0");
+        ps.setString(MigrationQueries.COL_SERVICE_VERSION, "1.0.0");
+        ps.setLong(MigrationQueries.COL_OPERATION_TYPE_ID, 20000L + index);
+        if (includeExtraPayload) {
+            ps.setString(19, "EXTRA_PAYLOAD_" + index);
+        }
+    }
+
+    private long countRows(ConnectionFactory cf, String tableName) throws SQLException, DAOException {
+        try (Connection conn = cf.getConnection();
+                Statement stmt = conn.createStatement();
+                ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM " + tableName)) {
+            assertTrue(rs.next());
+            return rs.getLong(1);
+        }
+    }
+
+    private Set<BigDecimal> fetchIds(ConnectionFactory cf, String tableName) throws SQLException, DAOException {
+        Set<BigDecimal> ids = new HashSet<>();
+        try (Connection conn = cf.getConnection();
+                Statement stmt = conn.createStatement();
+                ResultSet rs = stmt.executeQuery("SELECT ID FROM " + tableName)) {
+            while (rs.next()) {
+                ids.add(rs.getBigDecimal(1));
+            }
+        }
+        return ids;
+    }
+
+    private Connection wrapWriteConnectionToFailOnSecondDeleteBatch(Connection target,
+            AtomicInteger deleteBatchAttempts) {
+        InvocationHandler connHandler = (proxy, method, args) -> {
+            Object result = invokeUnwrapping(method, target, args);
+            if ("prepareStatement".equals(method.getName()) && args != null && args.length > 0
+                    && MigrationQueries.DELETE_SOURCE_SQL.equals(args[0])) {
+                PreparedStatement realPs = (PreparedStatement) result;
+                return wrapPreparedStatement(realPs, (psProxy, psMethod, psArgs) -> {
+                    if ("executeBatch".equals(psMethod.getName()) && deleteBatchAttempts.incrementAndGet() == 2) {
+                        throw new SQLException("Simulated DELETE batch failure on batch #2");
+                    }
+                    return invokeUnwrapping(psMethod, realPs, psArgs);
+                });
+            }
+            return result;
+        };
+        return (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(), new Class<?>[] { Connection.class }, connHandler);
+    }
+
+    private Connection wrapWriteConnectionWithSuccessNoInfo(Connection target) {
+        InvocationHandler connHandler = (proxy, method, args) -> {
+            Object result = invokeUnwrapping(method, target, args);
+            if ("prepareStatement".equals(method.getName()) && result instanceof PreparedStatement) {
+                PreparedStatement realPs = (PreparedStatement) result;
+                return wrapPreparedStatement(realPs, (psProxy, psMethod, psArgs) -> {
+                    Object psResult = invokeUnwrapping(psMethod, realPs, psArgs);
+                    if ("executeBatch".equals(psMethod.getName()) && psResult instanceof int[]) {
+                        int[] counts = (int[]) psResult;
+                        int[] oracleCounts = new int[counts.length];
+                        for (int i = 0; i < counts.length; i++) {
+                            oracleCounts[i] = Statement.SUCCESS_NO_INFO;
+                        }
+                        return oracleCounts;
+                    }
+                    return psResult;
+                });
+            }
+            return result;
+        };
+        return (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(), new Class<?>[] { Connection.class }, connHandler);
+    }
+
+    private PreparedStatement wrapPreparedStatement(PreparedStatement target, InvocationHandler handler) {
+        return (PreparedStatement) Proxy.newProxyInstance(
+                PreparedStatement.class.getClassLoader(), new Class<?>[] { PreparedStatement.class }, handler);
+    }
+
+    private Object invokeUnwrapping(Method method, Object target, Object[] args) throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException ex) {
+            throw ex.getTargetException();
+        }
+    }
+
+}

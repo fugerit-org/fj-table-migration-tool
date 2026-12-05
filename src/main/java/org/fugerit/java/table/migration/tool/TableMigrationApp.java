@@ -1,0 +1,67 @@
+package org.fugerit.java.table.migration.tool;
+
+import java.io.IOException;
+import java.util.Properties;
+import org.fugerit.java.core.cli.ArgUtils;
+import org.fugerit.java.core.db.connect.ConnectionFactoryCloseable;
+import org.fugerit.java.core.lang.helpers.BooleanUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Standalone entry point for running the table history migration batch task.
+ */
+public final class TableMigrationApp {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(TableMigrationApp.class);
+
+    public static final String SCHEMA_SCRIPT = "sql/schema.sql";
+    public static final String SAMPLE_DATA_SCRIPT = "sql/sample-data.sql";
+    public static final String ARG_INIT_DEMO = "init-demo";
+    public static final String ARG_CONFIG = MigrationConfig.ARG_CONFIG;
+
+    private TableMigrationApp() {
+    }
+
+    public static void main(String[] args) {
+        try {
+            Properties params = ArgUtils.getArgs(args);
+            MigrationConfig config = resolveConfig(params);
+            boolean initDemo = BooleanUtils.isTrue(params.getProperty(ARG_INIT_DEMO));
+            MigrationResult result = execute(config, initDemo);
+            LOGGER.info("Batch execution finished successfully: {}", result);
+        } catch (Exception ex) {
+            LOGGER.error("Batch execution failed", ex);
+            System.exit(1);
+        }
+    }
+
+    public static MigrationConfig resolveConfig(String[] args) throws IOException {
+        return resolveConfig(ArgUtils.getArgs(args));
+    }
+
+    public static MigrationConfig resolveConfig(Properties params) throws IOException {
+        if (params != null) {
+            String configPath = params.getProperty(ARG_CONFIG);
+            if (configPath != null && !configPath.trim().isEmpty()) {
+                LOGGER.info("Loading configuration from external file: {}", configPath.trim());
+            } else if (params.getProperty(ArgUtils.ARG_PARAM_FILE) != null) {
+                LOGGER.info("Loaded configuration from param-file: {}", params.getProperty(ArgUtils.ARG_PARAM_FILE));
+            }
+        }
+        return MigrationConfig.load(params);
+    }
+
+    public static MigrationResult execute(MigrationConfig config, boolean initDemoData) throws Exception {
+        try (ConnectionFactoryCloseable connectionFactory = config.createConnectionFactory()) {
+            if (initDemoData) {
+                LOGGER.info("Initializing demo schema and sample data");
+                SqlScriptRunner.executeClasspathScript(connectionFactory, SCHEMA_SCRIPT);
+                SqlScriptRunner.executeClasspathScript(connectionFactory, SAMPLE_DATA_SCRIPT);
+            }
+            TableMigrationService service = new TableMigrationService(config, connectionFactory);
+            return service.migrate();
+        }
+    }
+
+}

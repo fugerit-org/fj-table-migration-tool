@@ -1,0 +1,151 @@
+# fj-table-migration-tool
+
+Standalone Java 8 batch tool for transactional, high-performance data migration from a source database table (sample default: `APP_DATA.OPERATION_LOG`) to a target history/archive table (default: `APP_DATA.OPERATION_LOG_HISTORY`).
+
+## Component Overview
+
+The batch tool manages database connections through **`org.fugerit.java.core.db.connect.ConnectionFactory`** (`ConnectionFactoryImpl.newInstance(Properties)`) and performs data migration using native JDBC (`PreparedStatement`), constant-memory streaming (`fetchSize`), and manual per-batch transactions (`autoCommit = false`):
+
+1. **Connections via Fugerit `ConnectionFactory`**: opens connections through `connectionFactory.getConnection()` inside Java 8 `try-with-resources` blocks and releases the factory when execution finishes.
+2. **Custom `SELECT` query**: executes the query configured in `db.source.query` on a dedicated read connection (`TYPE_FORWARD_ONLY`, `CONCUR_READ_ONLY`) with a configurable `fetchSize` to avoid `OutOfMemoryError` on large volumes. Columns are mapped by name via `ResultSetMetaData` with upfront validation confirming that `ID` and all 18 required columns are present.
+3. **Batch `INSERT` into target**: inserts extracted records into the table configured in `db.target.table` (default `APP_DATA.OPERATION_LOG_HISTORY`) using an explicit column list.
+4. **Batch `DELETE` from source**: removes from the source table only the records inserted in the current batch via `DELETE FROM APP_DATA.OPERATION_LOG WHERE ID = ?`.
+5. **Atomic Commit / Rollback**: `commit()` is invoked only after both batches (`INSERT` + `DELETE`) succeed; on `SQLException`, the entire current batch is rolled back so no inconsistent data is left behind.
+
+## Prerequisites
+
+- **JDK 8** (compiled with target bytecode `1.8`)
+- **Maven 3+**
+
+## Configuration
+
+Command-line arguments are parsed with Fugerit **`org.fugerit.java.core.cli.ArgUtils`** (`ArgUtils.getArgs(args)`), supporting `--<key> <value>` options, boolean flags (e.g., `--init-demo`), and external property files via `--param-file` or `--config`.
+
+Configuration properties are loaded in increasing order of precedence:
+1. `src/main/resources/application.properties` (classpath defaults)
+2. External `.properties` file via `--config /path/to/file.properties`, `--param-file /path/to/file.properties`, or `-Ddb.config=/path/to/file.properties`
+3. Command-line arguments (`--<key> <value>`) parsed by `ArgUtils`
+4. JVM System Properties (`-D<key>=<value>`)
+
+### Fugerit `ConnectionFactory` Parameters
+
+| Fugerit Property | Supported Alias | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `db-cf-mode` | — | Yes | `DC` | `ConnectionFactoryImpl` mode: `DC` (Direct Connection) or `DS`/`DS2` (JNDI DataSource) |
+| `db-mode-dc-drv` | `db.driver` | Yes (in `DC`) | `org.h2.Driver` | JDBC driver class (e.g., `oracle.jdbc.OracleDriver`) |
+| `db-mode-dc-url` | `db.url` | Yes (in `DC`) | `jdbc:h2:mem:migration_db;MODE=Oracle;DB_CLOSE_DELAY=-1` | Database JDBC connection URL |
+| `db-mode-dc-usr` | `db.username` | Yes (in `DC`) | `sa` | Database username |
+| `db-mode-dc-pwd` | `db.password` | No | *(empty)* | Database password |
+| `db-ext-pooled` | — | No | `false` | If `true`, enables DBCP2 connection pooling managed by `ConnectionFactoryImpl` |
+| `db-mode-ds-name` | — | Yes (in `DS`/`DS2`) | *(unset)* | JNDI DataSource name (used when `db-cf-mode=DS` or `DS2`) |
+
+### Migration Parameters
+
+| Property | Required | Default | Description |
+| --- | --- | --- | --- |
+| `db.source.query` | Yes | `SELECT <18 columns> FROM APP_DATA.OPERATION_LOG` | Full extraction SQL query (must be a `SELECT` containing `ID` and all target table columns) |
+| `db.target.table` | No | `APP_DATA.OPERATION_LOG_HISTORY` | Destination table (`TABLE` or `SCHEMA.TABLE` format) |
+| `db.batch.size` | No | `500` | Number of records per transactional batch (`INSERT` + `DELETE`) |
+| `db.fetch.size` | No | `500` | JDBC fetch size on the source `ResultSet` |
+| `db.config` | No | *(unset)* | Optional path to an external `.properties` file |
+
+### Example `application.properties` — H2 In-Memory (Oracle Mode)
+
+```properties
+db-cf-mode=DC
+db-mode-dc-drv=org.h2.Driver
+db-mode-dc-url=jdbc:h2:mem:migration_db;MODE=Oracle;DB_CLOSE_DELAY=-1
+db-mode-dc-usr=sa
+db-mode-dc-pwd=
+
+db.source.query=SELECT ID, EXTERNAL_OP_ID, TRANSACTION_ID, START_TIME, END_TIME, TENANT_ID, OUTCOME_CODE, HTTP_URL, HTTP_METHOD, HTTP_STATUS, USERNAME, NOTES, ERROR_MESSAGE, ARCHIVE_MODE, APP_NAME, LIB_VERSION, SERVICE_VERSION, OPERATION_TYPE_ID FROM APP_DATA.OPERATION_LOG WHERE END_TIME < TIMESTAMP '2026-01-11 00:00:00'
+db.target.table=APP_DATA.OPERATION_LOG_HISTORY
+db.batch.size=500
+db.fetch.size=500
+```
+
+### Template `oracle.properties` — Oracle Database
+
+```properties
+db-cf-mode=DC
+db-mode-dc-drv=oracle.jdbc.OracleDriver
+db-mode-dc-url=jdbc:oracle:thin:@//db-host:1521/ORCLPDB1
+db-mode-dc-usr=APP_DATA
+db-mode-dc-pwd=change_me
+# Optional: enable DBCP2 pooling via ConnectionFactoryImpl
+# db-ext-pooled=true
+
+db.source.query=SELECT ID, EXTERNAL_OP_ID, TRANSACTION_ID, START_TIME, END_TIME, TENANT_ID, OUTCOME_CODE, HTTP_URL, HTTP_METHOD, HTTP_STATUS, USERNAME, NOTES, ERROR_MESSAGE, ARCHIVE_MODE, APP_NAME, LIB_VERSION, SERVICE_VERSION, OPERATION_TYPE_ID FROM APP_DATA.OPERATION_LOG WHERE END_TIME < ADD_MONTHS(TRUNC(SYSDATE), -6)
+db.target.table=APP_DATA.OPERATION_LOG_HISTORY
+db.batch.size=1000
+db.fetch.size=1000
+```
+
+## Build and Execution
+
+### Building the Standalone JAR
+
+```bash
+# Standard build (H2)
+mvn clean package
+
+# Build with Oracle profile (bundles com.oracle.database.jdbc:ojdbc8 into the standalone JAR)
+mvn clean package -Poracle
+```
+
+This generates the executable (shaded) JAR at `target/fj-table-migration-tool-1.0.0.jar` (the `ojdbc8` version can be customized with `-Dojdbc8-version=<version>`).
+
+### Running the Local H2 In-Memory Demo
+
+Initializes the sample schema ([schema.sql](src/main/resources/sql/schema.sql)) and sample data ([sample-data.sql](src/main/resources/sql/sample-data.sql)), then runs the migration:
+
+```bash
+java -jar target/fj-table-migration-tool-1.0.0.jar --init-demo
+```
+
+### Running with External Configuration or Command-Line Overrides
+
+```bash
+# With an external .properties file using ArgUtils --param-file
+java -jar target/fj-table-migration-tool-1.0.0.jar --param-file /path/to/application.properties
+
+# Or using --config
+java -jar target/fj-table-migration-tool-1.0.0.jar --config /path/to/application.properties
+
+# With direct CLI overrides via ArgUtils
+java -jar target/fj-table-migration-tool-1.0.0.jar \
+     --db.target.table APP_DATA.OPERATION_LOG_HISTORY \
+     --db.batch.size 1000 \
+     --db.source.query "SELECT ID, EXTERNAL_OP_ID, TRANSACTION_ID, START_TIME, END_TIME, TENANT_ID, OUTCOME_CODE, HTTP_URL, HTTP_METHOD, HTTP_STATUS, USERNAME, NOTES, ERROR_MESSAGE, ARCHIVE_MODE, APP_NAME, LIB_VERSION, SERVICE_VERSION, OPERATION_TYPE_ID FROM APP_DATA.OPERATION_LOG WHERE HTTP_STATUS = 200" \
+     --init-demo
+
+# With JVM System Property overrides
+java -Ddb.target.table=APP_DATA.OPERATION_LOG_HISTORY \
+     -Ddb.batch.size=1000 \
+     -Ddb.source.query="SELECT ID, EXTERNAL_OP_ID, TRANSACTION_ID, START_TIME, END_TIME, TENANT_ID, OUTCOME_CODE, HTTP_URL, HTTP_METHOD, HTTP_STATUS, USERNAME, NOTES, ERROR_MESSAGE, ARCHIVE_MODE, APP_NAME, LIB_VERSION, SERVICE_VERSION, OPERATION_TYPE_ID FROM APP_DATA.OPERATION_LOG WHERE HTTP_STATUS = 200" \
+     -jar target/fj-table-migration-tool-1.0.0.jar --init-demo
+```
+
+### Running on Oracle Database
+
+When using the JAR built with the `oracle` profile (`mvn clean package -Poracle`), the `ojdbc8` driver is already included:
+
+```bash
+java -jar target/fj-table-migration-tool-1.0.0.jar --param-file /path/to/oracle.properties
+```
+
+Alternatively, with the standard build (without the `oracle` profile), add `ojdbc8.jar` to the classpath:
+
+```bash
+java -cp "target/fj-table-migration-tool-1.0.0.jar:/path/to/ojdbc8.jar" \
+     org.fugerit.java.table.migration.tool.TableMigrationApp \
+     --param-file /path/to/oracle.properties
+```
+
+## Running Tests
+
+The JUnit 5 test suite (Java 8 compatible) initializes `ConnectionFactoryImpl` on H2 in-memory and verifies: full column-by-column migration including null preservation, filtered `SELECT` queries with reordered columns, custom target tables, multi-batch execution, configuration validation, and atomic rollback on simulated `INSERT` and `DELETE` failures.
+
+```bash
+mvn clean test
+```
