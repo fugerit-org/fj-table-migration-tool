@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import org.fugerit.java.core.db.connect.ConnectionFactory;
+import org.fugerit.java.core.db.connect.ConnectionFactoryCloseable;
 import org.fugerit.java.core.db.dao.DAOException;
 import org.fugerit.java.table.migration.tool.pipeline.DeleteSourceRecordFilter;
 import org.fugerit.java.table.migration.tool.pipeline.JdbcBatchRecordWriter;
@@ -41,10 +42,12 @@ public class TableMigrationService {
     private final RecordPipeline pipeline;
     private final long progressLogInterval;
 
-    public TableMigrationService(MigrationConfig config) throws DAOException {
-        this(requireConfig(config),
-                config.createConnectionFactory(),
-                config.hasDestinationDataSource() ? config.createDestinationConnectionFactory() : null);
+    public TableMigrationService(MigrationConfig config) {
+        this.config = requireConfig(config);
+        this.sourceConnectionFactory = null;
+        this.destinationConnectionFactory = null;
+        this.pipeline = buildDefaultPipeline(this.config);
+        this.progressLogInterval = DEFAULT_PROGRESS_LOG_INTERVAL;
     }
 
     public TableMigrationService(MigrationConfig config, ConnectionFactory connectionFactory) {
@@ -101,19 +104,36 @@ public class TableMigrationService {
     }
 
     public MigrationResult migrate() throws SQLException, DAOException {
+        if (sourceConnectionFactory == null) {
+            try (ConnectionFactoryCloseable managedSource = config.createConnectionFactory();
+                    ConnectionFactoryCloseable managedDest = config.hasDestinationDataSource()
+                            ? config.createDestinationConnectionFactory()
+                            : null) {
+                return migrateWithFactories(managedSource, managedDest != null ? managedDest : managedSource);
+            } catch (SQLException | DAOException ex) {
+                throw ex;
+            } catch (Exception ex) {
+                throw new DAOException("Failed to close managed ConnectionFactory", ex);
+            }
+        }
+        return migrateWithFactories(sourceConnectionFactory, destinationConnectionFactory);
+    }
+
+    private MigrationResult migrateWithFactories(ConnectionFactory sourceFactory,
+            ConnectionFactory destinationFactory) throws SQLException, DAOException {
         long startNanos = System.nanoTime();
-        boolean sharedDataSource = (sourceConnectionFactory == destinationConnectionFactory);
+        boolean sharedDataSource = (sourceFactory == destinationFactory);
         LOGGER.info(
                 "Starting migration from {} to {} (batchSize={}, fetchSize={}, sharedDataSource={}, deleteEnabled={}, deleteKey={})",
                 config.getSourceTable(), config.getTargetTable(), config.getBatchSize(), config.getFetchSize(),
                 sharedDataSource, config.isDeleteEnabled(), config.getDeleteKey());
         LOGGER.debug("Using source query: {}", config.getSourceQuery());
 
-        try (Connection readConn = openConnectionWithManualCommit(sourceConnectionFactory);
-                Connection destWriteConn = openConnectionWithManualCommit(destinationConnectionFactory);
+        try (Connection readConn = openConnectionWithManualCommit(sourceFactory);
+                Connection destWriteConn = openConnectionWithManualCommit(destinationFactory);
                 Connection extraSourceWriteConn = sharedDataSource
                         ? null
-                        : openConnectionWithManualCommit(sourceConnectionFactory);
+                        : openConnectionWithManualCommit(sourceFactory);
                 PreparedStatement selectPs = readConn.prepareStatement(
                         config.getSourceQuery(),
                         ResultSet.TYPE_FORWARD_ONLY,

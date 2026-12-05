@@ -171,6 +171,36 @@ class TableMigrationServiceTest {
     }
 
     @Test
+    void shouldManageConnectionFactoriesWithTryWithResourcesWhenUsingConfigOnlyConstructor() throws Exception {
+        String sourceDb = "managed_cf_src_" + UUID.randomUUID().toString().replace("-", "");
+        String destDb = "managed_cf_dest_" + UUID.randomUUID().toString().replace("-", "");
+        DataSourceConfig destDataSource = DataSourceConfig.builder()
+                .jdbcUrl("jdbc:h2:mem:" + destDb + ";MODE=Oracle;DB_CLOSE_DELAY=-1")
+                .build();
+        MigrationConfig config = MigrationConfig.builder()
+                .jdbcUrl("jdbc:h2:mem:" + sourceDb + ";MODE=Oracle;DB_CLOSE_DELAY=-1")
+                .destinationDataSource(destDataSource)
+                .batchSize(2)
+                .fetchSize(2)
+                .build();
+
+        try (ConnectionFactoryCloseable srcCf = config.createConnectionFactory();
+                ConnectionFactoryCloseable destCf = config.createDestinationConnectionFactory()) {
+            SqlScriptRunner.executeClasspathScript(srcCf, TableMigrationApp.SCHEMA_SCRIPT);
+            SqlScriptRunner.executeClasspathScript(srcCf, TableMigrationApp.SAMPLE_DATA_SCRIPT);
+            SqlScriptRunner.executeClasspathScript(destCf, TableMigrationApp.SCHEMA_SCRIPT);
+
+            TableMigrationService service = new TableMigrationService(config);
+            MigrationResult result = service.migrate();
+
+            assertEquals(3L, result.getMigratedRecords());
+            assertEquals(2L, result.getCommittedBatches());
+            assertEquals(0L, countRows(srcCf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(3L, countRows(destCf, MigrationQueries.TABLE_HISTORY));
+        }
+    }
+
+    @Test
     void shouldApplyCustomFilterAndTransformerInMigrationPipeline() throws Exception {
         MigrationConfig sourceConfig = newIsolatedConfig(2, 2);
         MigrationConfig destConfig = newIsolatedConfig(2, 2);
