@@ -35,7 +35,7 @@ public class TableMigrationService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(TableMigrationService.class);
 
-    public static final long DEFAULT_PROGRESS_LOG_INTERVAL = 100_000L;
+    public static final long DEFAULT_PROGRESS_LOG_INTERVAL = MigrationConfig.DEFAULT_BATCH_ECHO;
 
     private final MigrationConfig config;
     private final ConnectionFactory sourceConnectionFactory;
@@ -48,21 +48,22 @@ public class TableMigrationService {
         this.sourceConnectionFactory = null;
         this.destinationConnectionFactory = null;
         this.pipeline = buildDefaultPipeline(this.config);
-        this.progressLogInterval = DEFAULT_PROGRESS_LOG_INTERVAL;
+        this.progressLogInterval = this.config.getBatchEcho();
     }
 
     public TableMigrationService(MigrationConfig config, ConnectionFactory connectionFactory) {
-        this(config, connectionFactory, null, null, DEFAULT_PROGRESS_LOG_INTERVAL);
+        this(config, connectionFactory, null, null);
     }
 
     public TableMigrationService(MigrationConfig config, ConnectionFactory sourceConnectionFactory,
             ConnectionFactory destinationConnectionFactory) {
-        this(config, sourceConnectionFactory, destinationConnectionFactory, null, DEFAULT_PROGRESS_LOG_INTERVAL);
+        this(config, sourceConnectionFactory, destinationConnectionFactory, null);
     }
 
     public TableMigrationService(MigrationConfig config, ConnectionFactory sourceConnectionFactory,
             ConnectionFactory destinationConnectionFactory, RecordPipeline pipeline) {
-        this(config, sourceConnectionFactory, destinationConnectionFactory, pipeline, DEFAULT_PROGRESS_LOG_INTERVAL);
+        this(config, sourceConnectionFactory, destinationConnectionFactory, pipeline,
+                requireConfig(config).getBatchEcho());
     }
 
     TableMigrationService(MigrationConfig config, ConnectionFactory connectionFactory,
@@ -80,9 +81,9 @@ public class TableMigrationService {
                 ? destinationConnectionFactory
                 : this.sourceConnectionFactory;
         this.pipeline = pipeline != null ? pipeline : buildDefaultPipeline(this.config);
-        if (progressLogInterval <= 0L) {
+        if (progressLogInterval < 0L) {
             throw new IllegalArgumentException(
-                    "progressLogInterval must be greater than zero: " + progressLogInterval);
+                    "progressLogInterval must be greater than or equal to zero: " + progressLogInterval);
         }
         this.progressLogInterval = progressLogInterval;
     }
@@ -128,9 +129,10 @@ public class TableMigrationService {
         long startNanos = System.nanoTime();
         boolean sharedDataSource = (sourceFactory == destinationFactory);
         LOGGER.info(
-                "Starting migration from {} to {} (batchSize={}, fetchSize={}, sharedDataSource={}, deleteEnabled={}, deleteKey={}, shrinkEnabled={})",
-                config.getSourceTable(), config.getTargetTable(), config.getBatchSize(), config.getFetchSize(),
-                sharedDataSource, config.isDeleteEnabled(), config.getDeleteKey(), config.isShrinkEnabled());
+                "Starting migration from {} to {} (batchSize={}, batchEcho={}, fetchSize={}, sharedDataSource={}, deleteEnabled={}, deleteKey={}, shrinkEnabled={})",
+                config.getSourceTable(), config.getTargetTable(), config.getBatchSize(), progressLogInterval,
+                config.getFetchSize(), sharedDataSource, config.isDeleteEnabled(), config.getDeleteKey(),
+                config.isShrinkEnabled());
         LOGGER.debug("Using source query: {}", config.getSourceQuery());
 
         try (Connection readConn = openConnectionWithManualCommit(sourceFactory);
@@ -211,14 +213,18 @@ public class TableMigrationService {
 
     private long logProgressIfNeeded(long migratedRecords, long committedBatches, long startNanos,
             long nextProgressThreshold) {
-        if (migratedRecords < nextProgressThreshold) {
+        if (progressLogInterval <= 0L || migratedRecords < nextProgressThreshold) {
             return nextProgressThreshold;
         }
         long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
         long recordsPerSecond = elapsedMillis > 0L ? (migratedRecords * 1000L) / elapsedMillis : migratedRecords;
+        reportProgress(migratedRecords, committedBatches, elapsedMillis, recordsPerSecond);
+        return ((migratedRecords / progressLogInterval) + 1L) * progressLogInterval;
+    }
+
+    void reportProgress(long migratedRecords, long committedBatches, long elapsedMillis, long recordsPerSecond) {
         LOGGER.info("Migration progress: {} records migrated ({} batches committed, elapsed {} ms, ~{} rec/s)",
                 migratedRecords, committedBatches, elapsedMillis, recordsPerSecond);
-        return ((migratedRecords / progressLogInterval) + 1L) * progressLogInterval;
     }
 
     private Connection openConnectionWithManualCommit(ConnectionFactory factory) throws DAOException, SQLException {

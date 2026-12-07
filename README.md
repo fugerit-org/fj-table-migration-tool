@@ -80,6 +80,7 @@ Configuration properties are loaded in increasing order of precedence:
 | `db.delete.key` | No | `id` | Column name used in `DELETE FROM <sourceTable> WHERE <deleteKey> = ?` |
 | `db.delete.enabled` | No | `true` | Enables or disables the post-processing `DeleteSourceRecordFilter` (`false` for copy-only migrations) |
 | `db.batch.size` | No | `500` | Number of records per transactional batch (`INSERT` + `DELETE`) |
+| `db.batch.echo` | No | `0` *(disabled)* | Optional progress logging interval: logs a progress line every N migrated records when greater than zero (e.g., `100000`); `0` disables progress logging |
 | `db.fetch.size` | No | `500` | JDBC fetch size on the source `ResultSet` |
 | `db.config` | No | *(unset)* | Optional path to an external `.properties` file |
 
@@ -138,6 +139,8 @@ db-mode-dc-pwd=change_me
 db.source.query=SELECT ID, EXTERNAL_OP_ID, TRANSACTION_ID, START_TIME, END_TIME, TENANT_ID, OUTCOME_CODE, HTTP_URL, HTTP_METHOD, HTTP_STATUS, USERNAME, NOTES, ERROR_MESSAGE, ARCHIVE_MODE, APP_NAME, LIB_VERSION, SERVICE_VERSION, OPERATION_TYPE_ID FROM APP_DATA.OPERATION_LOG WHERE END_TIME < ADD_MONTHS(TRUNC(SYSDATE), -6)
 db.target.table=APP_DATA.OPERATION_LOG_HISTORY
 db.batch.size=1000
+# Optional: log progress every 100000 migrated records (disabled by default)
+# db.batch.echo=100000
 db.fetch.size=1000
 ```
 

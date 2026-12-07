@@ -59,6 +59,7 @@ public final class MigrationConfig {
     public static final String PROP_SHRINK_MODE = "db.shrink.mode";
     public static final String PROP_SHRINK_IGNORE_MESSAGE = "db.shrink.mode.ignore.message";
     public static final String PROP_BATCH_SIZE = "db.batch.size";
+    public static final String PROP_BATCH_ECHO = "db.batch.echo";
     public static final String PROP_FETCH_SIZE = "db.fetch.size";
 
     public static final String DEFAULT_CF_MODE = ConnectionFactoryImpl.PROP_CF_MODE_DC;
@@ -74,6 +75,7 @@ public final class MigrationConfig {
     public static final int DEFAULT_SHRINK_SIZE = ShrinkConfig.DEFAULT_SIZE;
     public static final ShrinkMode DEFAULT_SHRINK_MODE = ShrinkConfig.DEFAULT_MODE;
     public static final int DEFAULT_BATCH_SIZE = 500;
+    public static final long DEFAULT_BATCH_ECHO = 0L;
     public static final int DEFAULT_FETCH_SIZE = 500;
 
     private static final String MSG_NO_SOURCE_DATASOURCE = "No internal datasource configured; supply an external ConnectionFactory";
@@ -87,6 +89,7 @@ public final class MigrationConfig {
     private final boolean deleteEnabled;
     private final ShrinkConfig shrinkConfig;
     private final int batchSize;
+    private final long batchEcho;
     private final int fetchSize;
 
     private MigrationConfig(Builder builder) {
@@ -99,6 +102,7 @@ public final class MigrationConfig {
         this.deleteEnabled = builder.deleteEnabled;
         this.shrinkConfig = builder.buildShrinkConfig();
         this.batchSize = requirePositive(builder.batchSize, "batchSize");
+        this.batchEcho = requireNonNegative(builder.batchEcho, "batchEcho");
         this.fetchSize = requirePositive(builder.fetchSize, "fetchSize");
     }
 
@@ -341,6 +345,14 @@ public final class MigrationConfig {
         return batchSize;
     }
 
+    public long getBatchEcho() {
+        return batchEcho;
+    }
+
+    public boolean isBatchEchoEnabled() {
+        return batchEcho > 0L;
+    }
+
     public int getFetchSize() {
         return fetchSize;
     }
@@ -364,6 +376,7 @@ public final class MigrationConfig {
         boolean delEnabled = resolveBoolean(base, overrides, PROP_DELETE_ENABLED, DEFAULT_DELETE_ENABLED);
         ShrinkConfig shrink = resolveShrinkConfig(base, overrides);
         int batch = resolveInt(base, overrides, PROP_BATCH_SIZE, DEFAULT_BATCH_SIZE);
+        long batchEchoVal = resolveLong(base, overrides, PROP_BATCH_ECHO, DEFAULT_BATCH_ECHO);
         int fetch = resolveInt(base, overrides, PROP_FETCH_SIZE, DEFAULT_FETCH_SIZE);
         configBuilder
                 .sourceQuery(query)
@@ -372,6 +385,7 @@ public final class MigrationConfig {
                 .deleteEnabled(delEnabled)
                 .shrinkConfig(shrink)
                 .batchSize(batch)
+                .batchEcho(batchEchoVal)
                 .fetchSize(fetch);
         if (sourceTbl != null) {
             configBuilder.sourceTable(sourceTbl);
@@ -526,6 +540,14 @@ public final class MigrationConfig {
         return Integer.parseInt(raw.trim());
     }
 
+    private static long resolveLong(Properties base, Properties overrides, String key, long defaultValue) {
+        String raw = resolveString(base, overrides, key, null);
+        if (raw == null || raw.trim().isEmpty()) {
+            return defaultValue;
+        }
+        return Long.parseLong(raw.trim());
+    }
+
     private static boolean resolveBoolean(Properties base, Properties overrides, String key, boolean defaultValue) {
         String raw = resolveString(base, overrides, key, null);
         if (raw == null || raw.trim().isEmpty()) {
@@ -567,6 +589,13 @@ public final class MigrationConfig {
         return value;
     }
 
+    private static long requireNonNegative(long value, String name) {
+        if (value < 0L) {
+            throw new IllegalArgumentException(name + " must be greater than or equal to zero: " + value);
+        }
+        return value;
+    }
+
     public static final class Builder {
 
         private boolean externalDataSources;
@@ -592,6 +621,7 @@ public final class MigrationConfig {
         private ShrinkMode shrinkMode = DEFAULT_SHRINK_MODE;
         private String shrinkIgnoreMessage;
         private int batchSize = DEFAULT_BATCH_SIZE;
+        private long batchEcho = DEFAULT_BATCH_ECHO;
         private int fetchSize = DEFAULT_FETCH_SIZE;
 
         private Builder() {
@@ -744,6 +774,11 @@ public final class MigrationConfig {
 
         public Builder batchSize(int batchSize) {
             this.batchSize = batchSize;
+            return this;
+        }
+
+        public Builder batchEcho(long batchEcho) {
+            this.batchEcho = batchEcho;
             return this;
         }
 

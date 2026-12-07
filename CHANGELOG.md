@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Optional `db.batch.echo` configuration parameter (`MigrationConfig.PROP_BATCH_ECHO`, disabled by default) to log migration progress every N migrated records, with CLI option support, help text, and documentation in `README.md`
 - Maven profiles for Java 8-compatible JDBC drivers (`postgres`, `oracle`, `mysql`, `mariadb`, `sqlserver`, `db2`, `teradata`) with automatic all-in-one activation via `-Dbundle=true` and build documentation in `README.md`
 
 ## [1.0.1] - 2026-12-06

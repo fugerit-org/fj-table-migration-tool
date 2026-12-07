@@ -48,6 +48,8 @@ class MigrationConfigTest {
         assertFalse(config.hasDestinationDataSource());
         assertNull(config.getDestinationDataSource());
         assertEquals(500, config.getBatchSize());
+        assertEquals(0L, config.getBatchEcho());
+        assertFalse(config.isBatchEchoEnabled());
         assertEquals(500, config.getFetchSize());
 
         Properties cfProps = config.toConnectionFactoryProperties();
@@ -83,6 +85,7 @@ class MigrationConfigTest {
         overrides.setProperty(MigrationConfig.PROP_DELETE_KEY, "EXTERNAL_OP_ID");
         overrides.setProperty(MigrationConfig.PROP_DELETE_ENABLED, "false");
         overrides.setProperty(MigrationConfig.PROP_BATCH_SIZE, "1000");
+        overrides.setProperty(MigrationConfig.PROP_BATCH_ECHO, "100000");
         overrides.setProperty(MigrationConfig.PROP_FETCH_SIZE, "250");
 
         MigrationConfig config = MigrationConfig.loadFromClasspath(
@@ -99,6 +102,8 @@ class MigrationConfigTest {
         assertEquals("EXTERNAL_OP_ID", config.getDeleteKey());
         assertFalse(config.isDeleteEnabled());
         assertEquals(1000, config.getBatchSize());
+        assertEquals(100000L, config.getBatchEcho());
+        assertTrue(config.isBatchEchoEnabled());
         assertEquals(250, config.getFetchSize());
     }
 
@@ -268,12 +273,14 @@ class MigrationConfigTest {
         Path externalFile = tempDir.resolve("cli.properties");
         String content = "db.target.table=APP_DATA.HISTORY_ARCHIVE\n"
                 + "db.batch.size=250\n"
+                + "db.batch.echo=50000\n"
                 + "db.fetch.size=125\n";
         Files.write(externalFile, content.getBytes(StandardCharsets.UTF_8));
 
         Properties params = ArgUtils.getArgs(new String[] {
                 ArgUtils.getArgString(MigrationConfig.ARG_CONFIG), externalFile.toAbsolutePath().toString(),
-                ArgUtils.getArgString(MigrationConfig.PROP_BATCH_SIZE), "300"
+                ArgUtils.getArgString(MigrationConfig.PROP_BATCH_SIZE), "300",
+                ArgUtils.getArgString(MigrationConfig.PROP_BATCH_ECHO), "100000"
         });
         Properties systemProps = new Properties();
         systemProps.setProperty(MigrationConfig.PROP_FETCH_SIZE, "600");
@@ -282,13 +289,33 @@ class MigrationConfigTest {
 
         assertEquals("APP_DATA.HISTORY_ARCHIVE", config.getTargetTable());
         assertEquals(300, config.getBatchSize());
+        assertEquals(100000L, config.getBatchEcho());
+        assertTrue(config.isBatchEchoEnabled());
         assertEquals(600, config.getFetchSize());
+    }
+
+    @Test
+    void shouldSupportExplicitlyDisabledAndBlankBatchEcho() throws Exception {
+        Properties zeroProps = new Properties();
+        zeroProps.setProperty(MigrationConfig.PROP_BATCH_ECHO, "0");
+        MigrationConfig zeroConfig = MigrationConfig.loadFromClasspath(
+                MigrationConfig.DEFAULT_PROPERTIES_RESOURCE, zeroProps);
+        assertEquals(0L, zeroConfig.getBatchEcho());
+        assertFalse(zeroConfig.isBatchEchoEnabled());
+
+        Properties blankProps = new Properties();
+        blankProps.setProperty(MigrationConfig.PROP_BATCH_ECHO, "   ");
+        MigrationConfig blankConfig = MigrationConfig.loadFromClasspath(
+                MigrationConfig.DEFAULT_PROPERTIES_RESOURCE, blankProps);
+        assertEquals(0L, blankConfig.getBatchEcho());
+        assertFalse(blankConfig.isBatchEchoEnabled());
     }
 
     @Test
     void shouldRejectInvalidConfigurationValues() {
         assertThrows(IllegalArgumentException.class, () -> MigrationConfig.builder().batchSize(0).build());
         assertThrows(IllegalArgumentException.class, () -> MigrationConfig.builder().batchSize(-10).build());
+        assertThrows(IllegalArgumentException.class, () -> MigrationConfig.builder().batchEcho(-1L).build());
         assertThrows(IllegalArgumentException.class, () -> MigrationConfig.builder().fetchSize(0).build());
         assertThrows(IllegalArgumentException.class, () -> MigrationConfig.builder().jdbcUrl("  ").build());
         assertThrows(IllegalArgumentException.class, () -> MigrationConfig.builder().driverClassName("  ").build());
@@ -302,6 +329,11 @@ class MigrationConfigTest {
                 () -> MigrationConfig.builder().sourceTable("APP_DATA.LOG; DROP TABLE X").build());
         assertThrows(IllegalArgumentException.class,
                 () -> MigrationConfig.builder().deleteKey("ID; DROP TABLE X").build());
+
+        Properties negativeEcho = new Properties();
+        negativeEcho.setProperty(MigrationConfig.PROP_BATCH_ECHO, "-5");
+        assertThrows(IllegalArgumentException.class,
+                () -> MigrationConfig.fromProperties(new Properties(), negativeEcho));
     }
 
     @Test

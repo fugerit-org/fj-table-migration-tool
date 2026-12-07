@@ -17,7 +17,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
@@ -704,25 +707,73 @@ class TableMigrationServiceTest {
     }
 
     @Test
-    void shouldLogProgressAtConfiguredIntervalAndRejectNonPositiveInterval() throws Exception {
-        assertEquals(100_000L, TableMigrationService.DEFAULT_PROGRESS_LOG_INTERVAL);
+    void shouldDisableProgressLoggingByDefaultAndRejectNegativeInterval() throws Exception {
+        assertEquals(0L, TableMigrationService.DEFAULT_PROGRESS_LOG_INTERVAL);
 
         MigrationConfig config = newIsolatedConfig(300, 200);
+        assertEquals(0L, config.getBatchEcho());
+        assertFalse(config.isBatchEchoEnabled());
         try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
-            assertThrows(IllegalArgumentException.class, () -> new TableMigrationService(config, cf, 0L));
             assertThrows(IllegalArgumentException.class, () -> new TableMigrationService(config, cf, -100L));
 
             SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SCHEMA_SCRIPT);
             int totalRows = 1234;
             insertSyntheticRows(cf, totalRows, false);
 
-            TableMigrationService service = new TableMigrationService(config, cf, 500L);
+            List<Long> reportedCounts = new ArrayList<>();
+            TableMigrationService service = new TableMigrationService(config, cf) {
+                @Override
+                void reportProgress(long migratedRecords, long committedBatches, long elapsedMillis,
+                        long recordsPerSecond) {
+                    reportedCounts.add(migratedRecords);
+                    super.reportProgress(migratedRecords, committedBatches, elapsedMillis, recordsPerSecond);
+                }
+            };
             MigrationResult result = service.migrate();
 
             assertEquals(totalRows, result.getMigratedRecords());
             assertEquals(5L, result.getCommittedBatches());
+            assertTrue(reportedCounts.isEmpty(), "Progress logging should be disabled by default");
             assertEquals(0L, countRows(cf, MigrationQueries.TABLE_SOURCE));
             assertEquals(totalRows, countRows(cf, MigrationQueries.TABLE_HISTORY));
+        }
+    }
+
+    @Test
+    void shouldLogProgressAtConfiguredBatchEchoInterval() throws Exception {
+        MigrationConfig config = newIsolatedConfigBuilder(300, 200)
+                .batchEcho(500L)
+                .build();
+        assertEquals(500L, config.getBatchEcho());
+        assertTrue(config.isBatchEchoEnabled());
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SCHEMA_SCRIPT);
+            int totalRows = 1234;
+            insertSyntheticRows(cf, totalRows, false);
+
+            List<Long> reportedCounts = new ArrayList<>();
+            TableMigrationService service = new TableMigrationService(config, cf) {
+                @Override
+                void reportProgress(long migratedRecords, long committedBatches, long elapsedMillis,
+                        long recordsPerSecond) {
+                    reportedCounts.add(migratedRecords);
+                    super.reportProgress(migratedRecords, committedBatches, elapsedMillis, recordsPerSecond);
+                }
+            };
+            MigrationResult result = service.migrate();
+
+            assertEquals(totalRows, result.getMigratedRecords());
+            assertEquals(5L, result.getCommittedBatches());
+            assertEquals(Arrays.asList(600L, 1200L), reportedCounts);
+            assertEquals(0L, countRows(cf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(totalRows, countRows(cf, MigrationQueries.TABLE_HISTORY));
+        }
+
+        MigrationConfig zeroEchoConfig = newIsolatedConfigBuilder(300, 200).batchEcho(0L).build();
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(zeroEchoConfig)) {
+            SqlScriptRunner.executeClasspathScript(cf, TableMigrationApp.SCHEMA_SCRIPT);
+            TableMigrationService disabledService = new TableMigrationService(zeroEchoConfig, cf, 0L);
+            assertEquals(0L, disabledService.migrate().getMigratedRecords());
         }
     }
 

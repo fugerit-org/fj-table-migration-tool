@@ -47,6 +47,7 @@ class TableMigrationAppTest {
             assertTrue(capture.out.contains("-v, --version"));
             assertTrue(capture.out.contains("db.source.query"));
             assertTrue(capture.out.contains("db.target.table"));
+            assertTrue(capture.out.contains("db.batch.echo"));
             assertTrue(capture.out.contains("db.delete.enabled"));
             assertTrue(capture.out.contains("db.delete.key"));
             assertTrue(capture.out.contains("db.shrink.enabled"));
@@ -82,6 +83,7 @@ class TableMigrationAppTest {
                 new String[] { "--config=" },
                 new String[] { "--param-file" },
                 new String[] { "--db.batch.size" },
+                new String[] { "--db.batch.echo" },
                 new String[] { "--init-demo=maybe" },
                 new String[] { "   " }
         };
@@ -109,6 +111,12 @@ class TableMigrationAppTest {
         assertEquals(TableMigrationApp.EXIT_ERROR, badBatchCapture.exitCode);
         assertTrue(badBatchCapture.err.contains("Error:"));
         assertTrue(badBatchCapture.err.contains("Usage:"));
+
+        CliRunCapture negativeEchoCapture = runCli(
+                new String[] { "--db.batch.echo=-10", "--init-demo" }, new Properties());
+        assertEquals(TableMigrationApp.EXIT_ERROR, negativeEchoCapture.exitCode);
+        assertTrue(negativeEchoCapture.err.contains("Error:"));
+        assertTrue(negativeEchoCapture.err.contains("Usage:"));
     }
 
     @Test
@@ -143,7 +151,7 @@ class TableMigrationAppTest {
 
         CliRunCapture capture2 = runCli(
                 new String[] { "--config=" + configFile2.toAbsolutePath(), "--init-demo=true",
-                        "--db.batch.size=2" },
+                        "--db.batch.size=2", "--db.batch.echo=2" },
                 new Properties());
         assertEquals(TableMigrationApp.EXIT_OK, capture2.exitCode);
         assertTrue(capture2.err.isEmpty());
@@ -286,6 +294,7 @@ class TableMigrationAppTest {
                 ArgUtils.getArgString(MigrationConfig.PROP_DB_URL),
                 "jdbc:h2:mem:" + dbName + ";MODE=Oracle;DB_CLOSE_DELAY=-1",
                 ArgUtils.getArgString(MigrationConfig.PROP_BATCH_SIZE), "2",
+                ArgUtils.getArgString(MigrationConfig.PROP_BATCH_ECHO), "100000",
                 ArgUtils.getArgString(MigrationConfig.PROP_SOURCE_QUERY),
                 MigrationQueries.SELECT_SOURCE_SQL + " WHERE HTTP_STATUS = 422"
         };
@@ -296,6 +305,7 @@ class TableMigrationAppTest {
         MigrationResult result = TableMigrationApp.execute(config, true);
 
         assertEquals(2, config.getBatchSize());
+        assertEquals(100000L, config.getBatchEcho());
         assertEquals(1L, result.getMigratedRecords());
         assertEquals(1L, result.getCommittedBatches());
     }

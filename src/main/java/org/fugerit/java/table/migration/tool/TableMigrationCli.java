@@ -70,6 +70,7 @@ final class TableMigrationCli {
             MigrationConfig.PROP_SHRINK_MODE,
             MigrationConfig.PROP_SHRINK_IGNORE_MESSAGE,
             MigrationConfig.PROP_BATCH_SIZE,
+            MigrationConfig.PROP_BATCH_ECHO,
             MigrationConfig.PROP_FETCH_SIZE)));
 
     private static final Set<String> SYSTEM_CONFIG_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
@@ -388,6 +389,7 @@ final class TableMigrationCli {
                 + "    db.source.table               Source table for DELETE (inferred from query if omitted)" + NL
                 + "    db.target.table               Destination table (TABLE or SCHEMA.TABLE)" + NL
                 + "    db.batch.size                 Records per transactional batch (default: 500)" + NL
+                + "    db.batch.echo                 Log progress every N migrated records (0 = disabled, default: 0)" + NL
                 + "    db.fetch.size                 JDBC ResultSet fetch size (default: 500)" + NL
                 + "  Pipeline Filters:" + NL
                 + "    db.delete.enabled             Delete migrated rows from source (default: true)" + NL

@@ -407,11 +407,14 @@ class TableMigrationHelperTest {
         props.setProperty(MigrationConfig.PROP_DB_URL, "jdbc:h2:mem:cfg_props_test;MODE=Oracle;DB_CLOSE_DELAY=-1");
         props.setProperty(MigrationConfig.PROP_TARGET_TABLE, "APP_DATA.CUSTOM_HIST");
         props.setProperty(MigrationConfig.PROP_BATCH_SIZE, "42");
+        props.setProperty(MigrationConfig.PROP_BATCH_ECHO, "100000");
 
         MigrationConfig fromProps = MigrationConfig.fromProperties(props);
         assertTrue(fromProps.hasSourceDataSource());
         assertEquals("APP_DATA.CUSTOM_HIST", fromProps.getTargetTable());
         assertEquals(42, fromProps.getBatchSize());
+        assertEquals(100000L, fromProps.getBatchEcho());
+        assertTrue(fromProps.isBatchEchoEnabled());
 
         Path configFile = tempDir.resolve("standalone.properties");
         String content = "db.target.table=APP_DATA.FILE_HIST\ndb.batch.size=77\n";

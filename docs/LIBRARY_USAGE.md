@@ -59,6 +59,7 @@ public MigrationResult archiveOrders(ConnectionFactory appConnectionFactory)
     props.setProperty(MigrationConfig.PROP_DELETE_KEY, "ID");
     props.setProperty(MigrationConfig.PROP_DELETE_ENABLED, "true");
     props.setProperty(MigrationConfig.PROP_BATCH_SIZE, "500");
+    props.setProperty(MigrationConfig.PROP_BATCH_ECHO, "100000"); // optional; 0 (default) disables progress logging
     props.setProperty(MigrationConfig.PROP_FETCH_SIZE, "500");
 
     // Optional shrink filter for CLOB -> VARCHAR2 columns
@@ -160,6 +161,7 @@ public MigrationResult runCustomPipeline(ConnectionFactory sourceFactory, Connec
             .targetTable("APP_DATA.EVENTS_ARCHIVE")
             .deleteKey("ID")
             .batchSize(1000)
+            .batchEcho(100000L) // optional; 0 (default) disables progress logging
             .fetchSize(1000)
             .shrinkEnabled(true)
             .shrinkFields("REQUEST_BODY")
