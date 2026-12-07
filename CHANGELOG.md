@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-07
+
 ### Added
 
 - Optional `db.batch.echo` configuration parameter (`MigrationConfig.PROP_BATCH_ECHO`, disabled by default) to log migration progress every N migrated records, with CLI option support, help text, and documentation in `README.md`
