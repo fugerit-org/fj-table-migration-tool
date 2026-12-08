@@ -67,6 +67,8 @@ final class TableMigrationCli {
             MigrationConfig.PROP_SHRINK_ENABLED,
             MigrationConfig.PROP_SHRINK_FIELDS,
             MigrationConfig.PROP_SHRINK_SIZE,
+            MigrationConfig.PROP_SHRINK_UNIT,
+            MigrationConfig.PROP_SHRINK_CHARSET,
             MigrationConfig.PROP_SHRINK_MODE,
             MigrationConfig.PROP_SHRINK_IGNORE_MESSAGE,
             MigrationConfig.PROP_BATCH_SIZE,
@@ -396,7 +398,9 @@ final class TableMigrationCli {
                 + "    db.delete.key                 Key column for source DELETE (default: id)" + NL
                 + "    db.shrink.enabled             Enable CLOB/text shrink filter (true/1, default: false)" + NL
                 + "    db.shrink.fields              Comma-separated column names to shrink" + NL
-                + "    db.shrink.size                Max allowed character length (default: 2048)" + NL
+                + "    db.shrink.size                Max allowed length in configured unit (default: 2048)" + NL
+                + "    db.shrink.unit                Length unit: bytes (default) or chars" + NL
+                + "    db.shrink.charset             Charset used when unit=bytes (default: UTF-8)" + NL
                 + "    db.shrink.mode                Overflow strategy: cut (default) or ignore" + NL
                 + "    db.shrink.mode.ignore.message Optional placeholder when mode=ignore triggers";
     }
