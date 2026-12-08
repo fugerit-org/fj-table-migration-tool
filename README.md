@@ -86,13 +86,15 @@ Configuration properties are loaded in increasing order of precedence:
 
 ### Optional Shrink Filter Parameters (`db.shrink.*`)
 
-Enables pre-processing of large text/CLOB fields into size-constrained destination `VARCHAR` columns before writing:
+Enables pre-processing of large text/CLOB fields into size-constrained destination `VARCHAR` columns before writing (enforces UTF-8 byte length by default to prevent byte-overflow errors such as Oracle `ORA-12899`):
 
 | Property | Required | Default | Description |
 | --- | --- | --- | --- |
 | `db.shrink.enabled` | No | `false` | Enables `ShrinkFieldRecordFilter` when set to `true` or `1` |
 | `db.shrink.fields` | No | *(empty)* | Comma-separated list of column names to process (case-insensitive, trimmed; e.g., `request_body,response_body`) |
-| `db.shrink.size` | No | `2048` | Maximum allowed character length (must be greater than zero) |
+| `db.shrink.size` | No | `2048` | Maximum allowed length in the configured `db.shrink.unit` (must be greater than zero) |
+| `db.shrink.unit` | No | `bytes` | Length measurement unit: `bytes` / `byte` (safe character-boundary byte truncation, default) or `chars` / `char` / `characters` (character count via `String.length()`) |
+| `db.shrink.charset` | No | `UTF-8` | Charset used when measuring and truncating values with `db.shrink.unit=bytes` |
 | `db.shrink.mode` | No | `cut` | Strategy when length exceeds `db.shrink.size`: `cut` (truncate to `size`) or `ignore` (set destination value to `null` or `db.shrink.mode.ignore.message`) |
 | `db.shrink.mode.ignore.message` | No | *(unset / `null`)* | Optional placeholder string written instead of `null` when `db.shrink.mode=ignore` triggers (e.g., `#ignored because size too big`) |
 

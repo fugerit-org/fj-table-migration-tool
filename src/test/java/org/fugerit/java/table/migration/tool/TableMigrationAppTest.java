@@ -18,6 +18,7 @@ import org.fugerit.java.core.cli.ArgUtils;
 import org.fugerit.java.core.db.connect.ConnectionFactoryCloseable;
 import org.fugerit.java.core.db.connect.ConnectionFactoryImpl;
 import org.fugerit.java.core.lang.helpers.BooleanUtils;
+import org.fugerit.java.table.migration.tool.pipeline.ShrinkUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -53,6 +54,8 @@ class TableMigrationAppTest {
             assertTrue(capture.out.contains("db.shrink.enabled"));
             assertTrue(capture.out.contains("db.shrink.fields"));
             assertTrue(capture.out.contains("db.shrink.size"));
+            assertTrue(capture.out.contains("db.shrink.unit"));
+            assertTrue(capture.out.contains("db.shrink.charset"));
             assertTrue(capture.out.contains("db.shrink.mode"));
         }
     }
@@ -84,6 +87,8 @@ class TableMigrationAppTest {
                 new String[] { "--param-file" },
                 new String[] { "--db.batch.size" },
                 new String[] { "--db.batch.echo" },
+                new String[] { "--db.shrink.unit" },
+                new String[] { "--db.shrink.charset" },
                 new String[] { "--init-demo=maybe" },
                 new String[] { "   " }
         };
@@ -117,6 +122,12 @@ class TableMigrationAppTest {
         assertEquals(TableMigrationApp.EXIT_ERROR, negativeEchoCapture.exitCode);
         assertTrue(negativeEchoCapture.err.contains("Error:"));
         assertTrue(negativeEchoCapture.err.contains("Usage:"));
+
+        CliRunCapture badShrinkUnitCapture = runCli(
+                new String[] { "--db.shrink.unit=invalid", "--init-demo" }, new Properties());
+        assertEquals(TableMigrationApp.EXIT_ERROR, badShrinkUnitCapture.exitCode);
+        assertTrue(badShrinkUnitCapture.err.contains("Error:"));
+        assertTrue(badShrinkUnitCapture.err.contains("Usage:"));
     }
 
     @Test
@@ -151,7 +162,8 @@ class TableMigrationAppTest {
 
         CliRunCapture capture2 = runCli(
                 new String[] { "--config=" + configFile2.toAbsolutePath(), "--init-demo=true",
-                        "--db.batch.size=2", "--db.batch.echo=2" },
+                        "--db.batch.size=2", "--db.batch.echo=2",
+                        "--db.shrink.unit=chars", "--db.shrink.charset=ISO-8859-1" },
                 new Properties());
         assertEquals(TableMigrationApp.EXIT_OK, capture2.exitCode);
         assertTrue(capture2.err.isEmpty());
@@ -295,6 +307,8 @@ class TableMigrationAppTest {
                 "jdbc:h2:mem:" + dbName + ";MODE=Oracle;DB_CLOSE_DELAY=-1",
                 ArgUtils.getArgString(MigrationConfig.PROP_BATCH_SIZE), "2",
                 ArgUtils.getArgString(MigrationConfig.PROP_BATCH_ECHO), "100000",
+                ArgUtils.getArgString(MigrationConfig.PROP_SHRINK_UNIT), "chars",
+                ArgUtils.getArgString(MigrationConfig.PROP_SHRINK_CHARSET), "ISO-8859-1",
                 ArgUtils.getArgString(MigrationConfig.PROP_SOURCE_QUERY),
                 MigrationQueries.SELECT_SOURCE_SQL + " WHERE HTTP_STATUS = 422"
         };
@@ -306,6 +320,8 @@ class TableMigrationAppTest {
 
         assertEquals(2, config.getBatchSize());
         assertEquals(100000L, config.getBatchEcho());
+        assertEquals(ShrinkUnit.CHARS, config.getShrinkUnit());
+        assertEquals(StandardCharsets.ISO_8859_1, config.getShrinkCharset());
         assertEquals(1L, result.getMigratedRecords());
         assertEquals(1L, result.getCommittedBatches());
     }

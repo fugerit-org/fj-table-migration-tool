@@ -4,7 +4,7 @@ import java.util.Locale;
 
 /**
  * Strategy applied by {@link ShrinkFieldRecordFilter} when a targeted field's text length
- * exceeds the configured maximum character length.
+ * exceeds the configured maximum length.
  */
 public enum ShrinkMode {
 
@@ -14,8 +14,9 @@ public enum ShrinkMode {
     CUT,
 
     /**
-     * Replaces text values exceeding the configured maximum length with {@code null},
-     * copying only values whose length is less than or equal to the limit.
+     * Replaces text values exceeding the configured maximum length with {@code null}
+     * (or the configured ignore message), copying only values whose length is less than
+     * or equal to the limit.
      */
     IGNORE;
 

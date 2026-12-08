@@ -3,6 +3,7 @@ package org.fugerit.java.table.migration.tool;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -17,6 +18,7 @@ import org.fugerit.java.core.db.connect.ConnectionFactoryCloseable;
 import org.fugerit.java.core.db.connect.ConnectionFactoryImpl;
 import org.fugerit.java.core.db.dao.DAOException;
 import org.fugerit.java.table.migration.tool.pipeline.ShrinkMode;
+import org.fugerit.java.table.migration.tool.pipeline.ShrinkUnit;
 
 /**
  * Immutable configuration holding optional Fugerit {@link ConnectionFactory} parameters for source
@@ -58,6 +60,8 @@ public final class MigrationConfig {
     public static final String PROP_SHRINK_SIZE = "db.shrink.size";
     public static final String PROP_SHRINK_MODE = "db.shrink.mode";
     public static final String PROP_SHRINK_IGNORE_MESSAGE = "db.shrink.mode.ignore.message";
+    public static final String PROP_SHRINK_UNIT = "db.shrink.unit";
+    public static final String PROP_SHRINK_CHARSET = "db.shrink.charset";
     public static final String PROP_BATCH_SIZE = "db.batch.size";
     public static final String PROP_BATCH_ECHO = "db.batch.echo";
     public static final String PROP_FETCH_SIZE = "db.fetch.size";
@@ -74,6 +78,8 @@ public final class MigrationConfig {
     public static final boolean DEFAULT_SHRINK_ENABLED = ShrinkConfig.DEFAULT_ENABLED;
     public static final int DEFAULT_SHRINK_SIZE = ShrinkConfig.DEFAULT_SIZE;
     public static final ShrinkMode DEFAULT_SHRINK_MODE = ShrinkConfig.DEFAULT_MODE;
+    public static final ShrinkUnit DEFAULT_SHRINK_UNIT = ShrinkConfig.DEFAULT_UNIT;
+    public static final Charset DEFAULT_SHRINK_CHARSET = ShrinkConfig.DEFAULT_CHARSET;
     public static final int DEFAULT_BATCH_SIZE = 500;
     public static final long DEFAULT_BATCH_ECHO = 0L;
     public static final int DEFAULT_FETCH_SIZE = 500;
@@ -341,6 +347,14 @@ public final class MigrationConfig {
         return shrinkConfig.getIgnoreMessage();
     }
 
+    public ShrinkUnit getShrinkUnit() {
+        return shrinkConfig.getUnit();
+    }
+
+    public Charset getShrinkCharset() {
+        return shrinkConfig.getCharset();
+    }
+
     public int getBatchSize() {
         return batchSize;
     }
@@ -446,12 +460,16 @@ public final class MigrationConfig {
         int size = resolveInt(base, overrides, PROP_SHRINK_SIZE, DEFAULT_SHRINK_SIZE);
         String mode = resolveString(base, overrides, PROP_SHRINK_MODE, null);
         String ignoreMessage = resolveString(base, overrides, PROP_SHRINK_IGNORE_MESSAGE, null);
+        String unit = resolveString(base, overrides, PROP_SHRINK_UNIT, null);
+        String charset = resolveString(base, overrides, PROP_SHRINK_CHARSET, null);
         return ShrinkConfig.builder()
                 .enabled(enabled)
                 .fields(fields)
                 .maxSize(size)
                 .mode(mode)
                 .ignoreMessage(ignoreMessage)
+                .unit(unit)
+                .charset(charset)
                 .build();
     }
 
@@ -620,6 +638,8 @@ public final class MigrationConfig {
         private int shrinkSize = DEFAULT_SHRINK_SIZE;
         private ShrinkMode shrinkMode = DEFAULT_SHRINK_MODE;
         private String shrinkIgnoreMessage;
+        private ShrinkUnit shrinkUnit = DEFAULT_SHRINK_UNIT;
+        private Charset shrinkCharset = DEFAULT_SHRINK_CHARSET;
         private int batchSize = DEFAULT_BATCH_SIZE;
         private long batchEcho = DEFAULT_BATCH_ECHO;
         private int fetchSize = DEFAULT_FETCH_SIZE;
@@ -772,6 +792,30 @@ public final class MigrationConfig {
             return this;
         }
 
+        public Builder shrinkUnit(ShrinkUnit shrinkUnit) {
+            this.shrinkConfig = null;
+            this.shrinkUnit = shrinkUnit;
+            return this;
+        }
+
+        public Builder shrinkUnit(String rawUnit) {
+            this.shrinkConfig = null;
+            this.shrinkUnit = ShrinkUnit.fromString(rawUnit);
+            return this;
+        }
+
+        public Builder shrinkCharset(Charset shrinkCharset) {
+            this.shrinkConfig = null;
+            this.shrinkCharset = shrinkCharset;
+            return this;
+        }
+
+        public Builder shrinkCharset(String rawCharset) {
+            this.shrinkConfig = null;
+            this.shrinkCharset = ShrinkConfig.parseCharset(rawCharset);
+            return this;
+        }
+
         public Builder batchSize(int batchSize) {
             this.batchSize = batchSize;
             return this;
@@ -816,6 +860,8 @@ public final class MigrationConfig {
                     .maxSize(shrinkSize)
                     .mode(shrinkMode)
                     .ignoreMessage(shrinkIgnoreMessage)
+                    .unit(shrinkUnit)
+                    .charset(shrinkCharset)
                     .build();
         }
 

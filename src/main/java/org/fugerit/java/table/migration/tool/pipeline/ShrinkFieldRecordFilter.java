@@ -2,6 +2,7 @@ package org.fugerit.java.table.migration.tool.pipeline;
 
 import java.io.IOException;
 import java.io.Reader;
+import java.nio.charset.Charset;
 import java.sql.Clob;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -29,28 +30,40 @@ public final class ShrinkFieldRecordFilter implements RecordFilter {
     private final int maxSize;
     private final ShrinkMode mode;
     private final String ignoreMessage;
+    private final ShrinkUnit unit;
+    private final Charset charset;
 
     public ShrinkFieldRecordFilter(ShrinkConfig shrinkConfig) {
         this(Objects.requireNonNull(shrinkConfig, "shrinkConfig must not be null").getFields(),
                 shrinkConfig.getMaxSize(),
                 shrinkConfig.getMode(),
-                shrinkConfig.getIgnoreMessage());
+                shrinkConfig.getIgnoreMessage(),
+                shrinkConfig.getUnit(),
+                shrinkConfig.getCharset());
     }
 
     public ShrinkFieldRecordFilter(Collection<String> fields, int maxSize, ShrinkMode mode) {
-        this(fields, maxSize, mode, null);
+        this(fields, maxSize, mode, null, ShrinkConfig.DEFAULT_UNIT, ShrinkConfig.DEFAULT_CHARSET);
     }
 
     public ShrinkFieldRecordFilter(Collection<String> fields, int maxSize, ShrinkMode mode, String ignoreMessage) {
+        this(fields, maxSize, mode, ignoreMessage, ShrinkConfig.DEFAULT_UNIT, ShrinkConfig.DEFAULT_CHARSET);
+    }
+
+    public ShrinkFieldRecordFilter(Collection<String> fields, int maxSize, ShrinkMode mode, String ignoreMessage,
+            ShrinkUnit unit, Charset charset) {
         if (maxSize <= 0) {
             throw new IllegalArgumentException("maxSize must be greater than zero: " + maxSize);
         }
         this.fields = normalizeFields(fields);
         this.maxSize = maxSize;
-        this.mode = mode != null ? mode : ShrinkMode.CUT;
+        this.mode = mode != null ? mode : ShrinkConfig.DEFAULT_MODE;
         this.ignoreMessage = normalizeOptional(ignoreMessage);
-        LOGGER.info("Initialized ShrinkFieldRecordFilter: fields={}, maxSize={}, mode={}, ignoreMessage={}",
-                this.fields, this.maxSize, this.mode, this.ignoreMessage);
+        this.unit = unit != null ? unit : ShrinkConfig.DEFAULT_UNIT;
+        this.charset = charset != null ? charset : ShrinkConfig.DEFAULT_CHARSET;
+        LOGGER.info(
+                "Initialized ShrinkFieldRecordFilter: fields={}, maxSize={}, unit={}, charset={}, mode={}, ignoreMessage={}",
+                this.fields, this.maxSize, this.unit, this.charset.name(), this.mode, this.ignoreMessage);
     }
 
     @Override
@@ -81,6 +94,14 @@ public final class ShrinkFieldRecordFilter implements RecordFilter {
 
     public String getIgnoreMessage() {
         return ignoreMessage;
+    }
+
+    public ShrinkUnit getUnit() {
+        return unit;
+    }
+
+    public Charset getCharset() {
+        return charset;
     }
 
     private MigrationRecord shrinkRecord(MigrationRecord sourceRecord) throws SQLException {
@@ -116,10 +137,24 @@ public final class ShrinkFieldRecordFilter implements RecordFilter {
     }
 
     private String applyShrinkPolicy(String text) {
+        if (unit == ShrinkUnit.CHARS) {
+            return applyCharShrinkPolicy(text);
+        }
+        return applyByteShrinkPolicy(text);
+    }
+
+    private String applyCharShrinkPolicy(String text) {
         if (text.length() <= maxSize) {
             return text;
         }
         return mode == ShrinkMode.CUT ? text.substring(0, maxSize) : ignoreMessage;
+    }
+
+    private String applyByteShrinkPolicy(String text) {
+        if (mode == ShrinkMode.CUT) {
+            return ShrinkTextUtils.truncateToMaxBytes(text, maxSize, charset);
+        }
+        return ShrinkTextUtils.exceedsByteLimit(text, maxSize, charset) ? ignoreMessage : text;
     }
 
     private String readClobBounded(Clob clob, String fieldName) throws SQLException {
@@ -147,7 +182,18 @@ public final class ShrinkFieldRecordFilter implements RecordFilter {
             sb.append(buffer, 0, read);
             remaining -= read;
         }
+        appendTrailingSurrogateIfNeeded(reader, sb, remaining);
         return sb.toString();
+    }
+
+    private static void appendTrailingSurrogateIfNeeded(Reader reader, StringBuilder sb, int remaining)
+            throws IOException {
+        if (remaining == 0 && sb.length() > 0 && Character.isHighSurrogate(sb.charAt(sb.length() - 1))) {
+            int trailing = reader.read();
+            if (trailing >= 0) {
+                sb.append((char) trailing);
+            }
+        }
     }
 
     private void normalizeTargetColumnTypes(RecordPipelineContext context) {

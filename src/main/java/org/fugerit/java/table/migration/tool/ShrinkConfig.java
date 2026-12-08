@@ -1,5 +1,7 @@
 package org.fugerit.java.table.migration.tool;
 
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -7,6 +9,7 @@ import java.util.Objects;
 import java.util.Set;
 import org.fugerit.java.table.migration.tool.pipeline.MigrationRecord;
 import org.fugerit.java.table.migration.tool.pipeline.ShrinkMode;
+import org.fugerit.java.table.migration.tool.pipeline.ShrinkUnit;
 
 /**
  * Immutable configuration for the optional {@code db.shrink.*} pipeline filter that truncates
@@ -17,6 +20,8 @@ public final class ShrinkConfig {
     public static final boolean DEFAULT_ENABLED = false;
     public static final int DEFAULT_SIZE = 2048;
     public static final ShrinkMode DEFAULT_MODE = ShrinkMode.CUT;
+    public static final ShrinkUnit DEFAULT_UNIT = ShrinkUnit.BYTES;
+    public static final Charset DEFAULT_CHARSET = StandardCharsets.UTF_8;
 
     private static final ShrinkConfig DISABLED = builder().build();
 
@@ -25,6 +30,8 @@ public final class ShrinkConfig {
     private final int maxSize;
     private final ShrinkMode mode;
     private final String ignoreMessage;
+    private final ShrinkUnit unit;
+    private final Charset charset;
 
     private ShrinkConfig(Builder builder) {
         this.enabled = builder.enabled;
@@ -32,6 +39,8 @@ public final class ShrinkConfig {
         this.maxSize = requirePositiveSize(builder.maxSize);
         this.mode = builder.mode != null ? builder.mode : DEFAULT_MODE;
         this.ignoreMessage = DataSourceConfig.normalizeOptional(builder.ignoreMessage);
+        this.unit = builder.unit != null ? builder.unit : DEFAULT_UNIT;
+        this.charset = builder.charset != null ? builder.charset : DEFAULT_CHARSET;
     }
 
     public static ShrinkConfig disabled() {
@@ -60,6 +69,26 @@ public final class ShrinkConfig {
         return Collections.unmodifiableSet(parsed);
     }
 
+    /**
+     * Parses a charset name into a {@link Charset}, defaulting to {@link #DEFAULT_CHARSET}
+     * ({@code UTF-8}) when {@code rawCharset} is {@code null} or blank.
+     *
+     * @param rawCharset charset name (e.g., {@code "UTF-8"}, {@code "ISO-8859-1"})
+     * @return the resolved {@link Charset}
+     * @throws IllegalArgumentException if {@code rawCharset} is invalid or unsupported
+     */
+    public static Charset parseCharset(String rawCharset) {
+        if (rawCharset == null || rawCharset.trim().isEmpty()) {
+            return DEFAULT_CHARSET;
+        }
+        String trimmed = rawCharset.trim();
+        try {
+            return Charset.forName(trimmed);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("Unsupported shrink charset: '" + rawCharset + "'", ex);
+        }
+    }
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -80,6 +109,14 @@ public final class ShrinkConfig {
         return ignoreMessage;
     }
 
+    public ShrinkUnit getUnit() {
+        return unit;
+    }
+
+    public Charset getCharset() {
+        return charset;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) {
@@ -93,12 +130,14 @@ public final class ShrinkConfig {
                 && maxSize == that.maxSize
                 && Objects.equals(fields, that.fields)
                 && mode == that.mode
-                && Objects.equals(ignoreMessage, that.ignoreMessage);
+                && Objects.equals(ignoreMessage, that.ignoreMessage)
+                && unit == that.unit
+                && Objects.equals(charset, that.charset);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(enabled, fields, maxSize, mode, ignoreMessage);
+        return Objects.hash(enabled, fields, maxSize, mode, ignoreMessage, unit, charset);
     }
 
     @Override
@@ -107,7 +146,9 @@ public final class ShrinkConfig {
                 + ", fields=" + fields
                 + ", maxSize=" + maxSize
                 + ", mode=" + mode
-                + ", ignoreMessage=" + ignoreMessage + "}";
+                + ", ignoreMessage=" + ignoreMessage
+                + ", unit=" + unit
+                + ", charset=" + charset.name() + "}";
     }
 
     private static Set<String> normalizeFields(Collection<String> rawFields) {
@@ -137,6 +178,8 @@ public final class ShrinkConfig {
         private int maxSize = DEFAULT_SIZE;
         private ShrinkMode mode = DEFAULT_MODE;
         private String ignoreMessage;
+        private ShrinkUnit unit = DEFAULT_UNIT;
+        private Charset charset = DEFAULT_CHARSET;
 
         private Builder() {
         }
@@ -173,6 +216,26 @@ public final class ShrinkConfig {
 
         public Builder ignoreMessage(String ignoreMessage) {
             this.ignoreMessage = ignoreMessage;
+            return this;
+        }
+
+        public Builder unit(ShrinkUnit unit) {
+            this.unit = unit;
+            return this;
+        }
+
+        public Builder unit(String rawUnit) {
+            this.unit = ShrinkUnit.fromString(rawUnit);
+            return this;
+        }
+
+        public Builder charset(Charset charset) {
+            this.charset = charset;
+            return this;
+        }
+
+        public Builder charset(String rawCharset) {
+            this.charset = parseCharset(rawCharset);
             return this;
         }
 

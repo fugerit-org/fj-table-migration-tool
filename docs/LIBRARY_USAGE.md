@@ -62,10 +62,12 @@ public MigrationResult archiveOrders(ConnectionFactory appConnectionFactory)
     props.setProperty(MigrationConfig.PROP_BATCH_ECHO, "100000"); // optional; 0 (default) disables progress logging
     props.setProperty(MigrationConfig.PROP_FETCH_SIZE, "500");
 
-    // Optional shrink filter for CLOB -> VARCHAR2 columns
+    // Optional shrink filter for CLOB -> VARCHAR2 columns (defaults to UTF-8 bytes)
     props.setProperty(MigrationConfig.PROP_SHRINK_ENABLED, "true");
     props.setProperty(MigrationConfig.PROP_SHRINK_FIELDS, "PAYLOAD");
     props.setProperty(MigrationConfig.PROP_SHRINK_SIZE, "2048");
+    props.setProperty(MigrationConfig.PROP_SHRINK_UNIT, "bytes"); // default: bytes; use "chars" for String.length()
+    props.setProperty(MigrationConfig.PROP_SHRINK_CHARSET, "UTF-8"); // default: UTF-8
     props.setProperty(MigrationConfig.PROP_SHRINK_MODE, "ignore");
     props.setProperty(MigrationConfig.PROP_SHRINK_IGNORE_MESSAGE, "#ignored because size too big");
 
@@ -138,6 +140,7 @@ try (InputStream in = getClass().getResourceAsStream("/migration/archive.propert
 Use `MigrationConfig.builder().externalConnectionFactories()` when building configuration purely in Java, and optionally supply a custom [`RecordPipeline`](../src/main/java/org/fugerit/java/table/migration/tool/pipeline/RecordPipeline.java) with filters and transformers:
 
 ```java
+import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import org.fugerit.java.core.db.connect.ConnectionFactory;
 import org.fugerit.java.core.db.dao.DAOException;
@@ -152,6 +155,7 @@ import org.fugerit.java.table.migration.tool.pipeline.RecordStatus;
 import org.fugerit.java.table.migration.tool.pipeline.RecordTransformer;
 import org.fugerit.java.table.migration.tool.pipeline.ShrinkFieldRecordFilter;
 import org.fugerit.java.table.migration.tool.pipeline.ShrinkMode;
+import org.fugerit.java.table.migration.tool.pipeline.ShrinkUnit;
 
 public MigrationResult runCustomPipeline(ConnectionFactory sourceFactory, ConnectionFactory destFactory)
         throws SQLException, DAOException {
@@ -166,6 +170,8 @@ public MigrationResult runCustomPipeline(ConnectionFactory sourceFactory, Connec
             .shrinkEnabled(true)
             .shrinkFields("REQUEST_BODY")
             .shrinkSize(2048)
+            .shrinkUnit(ShrinkUnit.BYTES)
+            .shrinkCharset(StandardCharsets.UTF_8)
             .shrinkMode(ShrinkMode.CUT)
             .build();
 
@@ -196,7 +202,7 @@ public MigrationResult runCustomPipeline(ConnectionFactory sourceFactory, Connec
 
 All failures propagate cleanly to the calling application:
 
-- `IllegalArgumentException` / `NullPointerException`: invalid configuration values (e.g., non-`SELECT` source query, invalid table/column name, non-positive batch/shrink size, unsupported shrink mode, or `null` required arguments).
+- `IllegalArgumentException` / `NullPointerException`: invalid configuration values (e.g., non-`SELECT` source query, invalid table/column name, non-positive batch/shrink size, unsupported shrink mode/unit/charset, or `null` required arguments).
 - `IOException`: unreadable configuration `File`, `Path`, or `InputStream`.
 - `DAOException`: failure obtaining a JDBC connection from a `ConnectionFactory`.
 - `SQLException`: SQL execution or batch failure (any in-flight batch transaction is rolled back before rethrowing).

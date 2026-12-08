@@ -11,6 +11,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -526,6 +527,69 @@ class TableMigrationServiceTest {
                 assertNull(rs.getString(2));
                 assertNull(rs.getString(3));
                 assertEquals("KEEP_FULL_NOTE_3", rs.getString(4));
+            }
+        }
+    }
+
+    @Test
+    void shouldShrinkMultiByteClobColumnsByUtf8BytesByDefault() throws Exception {
+        String sourceTable = "APP_DATA.CLOB_UTF8_SRC";
+        String targetTable = "APP_DATA.CLOB_UTF8_DEST";
+        String sourceQuery = "SELECT ID, REQUEST_BODY, RESPONSE_BODY FROM " + sourceTable;
+
+        // Notice db.shrink.unit is NOT set -> must default to UTF-8 bytes
+        MigrationConfig config = newIsolatedConfigBuilder(2, 2)
+                .sourceQuery(sourceQuery)
+                .targetTable(targetTable)
+                .shrinkEnabled(true)
+                .shrinkFields("request_body,response_body")
+                .shrinkSize(8)
+                .shrinkMode(ShrinkMode.CUT)
+                .build();
+
+        try (ConnectionFactoryCloseable cf = createH2ConnectionFactory(config)) {
+            try (Connection conn = cf.getConnection(); Statement stmt = conn.createStatement()) {
+                stmt.execute("CREATE SCHEMA IF NOT EXISTS APP_DATA");
+                stmt.execute("CREATE TABLE " + sourceTable
+                        + " (ID NUMBER(10,0) PRIMARY KEY, REQUEST_BODY CLOB, RESPONSE_BODY CLOB)");
+                stmt.execute("CREATE TABLE " + targetTable
+                        + " (ID NUMBER(10,0) PRIMARY KEY, REQUEST_BODY VARCHAR2(8), RESPONSE_BODY VARCHAR2(8))");
+                try (PreparedStatement ins = conn.prepareStatement("INSERT INTO " + sourceTable + " VALUES (?, ?, ?)")) {
+                    // Row 1: 5 accented chars (10 UTF-8 bytes) and 3x 3-byte euro signs (9 UTF-8 bytes)
+                    ins.setLong(1, 1L);
+                    ins.setString(2, "\u00E8\u00E0\u00E8\u00E0\u00E8");
+                    ins.setString(3, "\u20AC\u20AC\u20AC");
+                    ins.executeUpdate();
+                    // Row 2: 5 ASCII + 4-byte emoji (9 UTF-8 bytes) -> retreats to 5 ASCII bytes
+                    ins.setLong(1, 2L);
+                    ins.setString(2, "HELLO\uD83D\uDE00");
+                    ins.setString(3, null);
+                    ins.executeUpdate();
+                }
+            }
+
+            TableMigrationService service = new TableMigrationService(config, cf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(2L, result.getMigratedRecords());
+            assertEquals(0L, countRows(cf, sourceTable));
+            assertEquals(2L, countRows(cf, targetTable));
+
+            try (Connection conn = cf.getConnection();
+                    PreparedStatement ps = conn.prepareStatement(
+                            "SELECT ID, REQUEST_BODY, RESPONSE_BODY FROM " + targetTable + " ORDER BY ID");
+                    ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(1L, rs.getLong(1));
+                assertEquals("\u00E8\u00E0\u00E8\u00E0", rs.getString(2));
+                assertTrue(rs.getString(2).getBytes(StandardCharsets.UTF_8).length <= 8);
+                assertEquals("\u20AC\u20AC", rs.getString(3));
+                assertTrue(rs.getString(3).getBytes(StandardCharsets.UTF_8).length <= 8);
+
+                assertTrue(rs.next());
+                assertEquals(2L, rs.getLong(1));
+                assertEquals("HELLO", rs.getString(2));
+                assertNull(rs.getString(3));
             }
         }
     }
