@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-09
+
 ### Fixed
 
 - Enforced UTF-8 byte-length measurement and character-boundary-safe multi-byte truncation by default in `db.shrink` (`ShrinkFieldRecordFilter`, `ShrinkConfig`, `ShrinkUnit`, `ShrinkTextUtils`) to prevent `ORA-12899` byte-overflow errors on byte-semantics columns (#1)
