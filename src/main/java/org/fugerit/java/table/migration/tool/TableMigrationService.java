@@ -128,78 +128,159 @@ public class TableMigrationService {
             ConnectionFactory destinationFactory) throws SQLException, DAOException {
         long startNanos = System.nanoTime();
         boolean sharedDataSource = (sourceFactory == destinationFactory);
-        LOGGER.info(
-                "Starting migration from {} to {} (batchSize={}, batchEcho={}, fetchSize={}, sharedDataSource={}, deleteEnabled={}, deleteKey={}, shrinkEnabled={})",
-                config.getSourceTable(), config.getTargetTable(), config.getBatchSize(), progressLogInterval,
-                config.getFetchSize(), sharedDataSource, config.isDeleteEnabled(), config.getDeleteKey(),
-                config.isShrinkEnabled());
-        LOGGER.debug("Using source query: {}", config.getSourceQuery());
+        logMigrationStart(sharedDataSource);
 
         try (Connection readConn = openConnectionWithManualCommit(sourceFactory);
                 Connection destWriteConn = openConnectionWithManualCommit(destinationFactory);
                 Connection extraSourceWriteConn = sharedDataSource
                         ? null
                         : openConnectionWithManualCommit(sourceFactory);
-                PreparedStatement selectPs = readConn.prepareStatement(
-                        config.getSourceQuery(),
-                        ResultSet.TYPE_FORWARD_ONLY,
-                        ResultSet.CONCUR_READ_ONLY);
                 RecordPipeline activePipeline = this.pipeline) {
 
             Connection sourceWriteConn = sharedDataSource ? destWriteConn : extraSourceWriteConn;
-            selectPs.setFetchSize(config.getFetchSize());
-            MigrationResult result = streamAndProcess(
-                    selectPs, activePipeline, destWriteConn, sourceWriteConn, startNanos);
+            MigrationResult result = executeMigrationCycles(
+                    readConn, activePipeline, destWriteConn, sourceWriteConn, startNanos);
             LOGGER.info("Migration completed: {}", result);
             return result;
         }
     }
 
-    private MigrationResult streamAndProcess(PreparedStatement selectPs, RecordPipeline activePipeline,
+    private void logMigrationStart(boolean sharedDataSource) {
+        LOGGER.info(
+                "Starting migration from {} to {} (batchSize={}, batchEcho={}, fetchSize={}, readQueryRepeat={}, readChunkSize={}, sharedDataSource={}, deleteEnabled={}, deleteKey={}, shrinkEnabled={})",
+                config.getSourceTable(), config.getTargetTable(), config.getBatchSize(), progressLogInterval,
+                config.getFetchSize(), config.isReadQueryRepeat(), config.getReadChunkSize(), sharedDataSource,
+                config.isDeleteEnabled(), config.getDeleteKey(), config.isShrinkEnabled());
+        if (config.isReadQueryRepeat() && !config.isDeleteEnabled()) {
+            LOGGER.warn(
+                    "db.read.query.repeat=true with db.delete.enabled=false: repeated queries without source deletion "
+                            + "require a self-filtering WHERE clause in db.source.query to avoid an infinite loop.");
+        }
+        LOGGER.debug("Using source query: {}", config.getSourceQuery());
+    }
+
+    private MigrationResult executeMigrationCycles(Connection readConn, RecordPipeline activePipeline,
             Connection destWriteConn, Connection sourceWriteConn, long startNanos) throws SQLException {
-        long migratedRecords = 0L;
-        long committedBatches = 0L;
-        long nextProgressThreshold = progressLogInterval;
         String requiredKeyColumn = resolveRequiredDeleteKey(activePipeline);
+        MigrationProgress progress = new MigrationProgress(startNanos, progressLogInterval);
+        if (config.isReadQueryRepeat()) {
+            executeRepeatedQueryCycles(readConn, activePipeline, destWriteConn, sourceWriteConn, requiredKeyColumn,
+                    progress);
+        } else {
+            executeSingleQueryCycle(readConn, activePipeline, destWriteConn, sourceWriteConn, requiredKeyColumn,
+                    progress, false);
+        }
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+        return new MigrationResult(progress.migratedRecords, progress.committedBatches, elapsedMillis);
+    }
 
-        try (ResultSet rs = selectPs.executeQuery()) {
-            JdbcBindingHelper.ColumnMapping columnMapping = JdbcBindingHelper.resolveColumnMapping(
-                    rs.getMetaData(), requiredKeyColumn);
-            RecordPipelineContext context = RecordPipelineContext.builder()
-                    .config(config)
-                    .destinationConnection(destWriteConn)
-                    .sourceWriteConnection(sourceWriteConn)
-                    .columnTypes(columnMapping.getSqlTypes())
-                    .batchMode(true)
-                    .build();
-
-            int currentBatchCount = 0;
-            while (rs.next()) {
-                MigrationRecord sourceRecord = JdbcBindingHelper.readRecord(rs, columnMapping);
-                RecordStatus status = activePipeline.process(sourceRecord, context);
-                if (status == RecordStatus.PROCESSED) {
-                    currentBatchCount++;
-                    if (currentBatchCount >= config.getBatchSize()) {
-                        flushAndCommitBatch(activePipeline, context, currentBatchCount, committedBatches + 1);
-                        migratedRecords += currentBatchCount;
-                        committedBatches++;
-                        currentBatchCount = 0;
-                        nextProgressThreshold = logProgressIfNeeded(migratedRecords, committedBatches, startNanos,
-                                nextProgressThreshold);
-                    }
-                }
+    private void executeRepeatedQueryCycles(Connection readConn, RecordPipeline activePipeline,
+            Connection destWriteConn, Connection sourceWriteConn, String requiredKeyColumn,
+            MigrationProgress progress) throws SQLException {
+        long cycle = 0L;
+        while (true) {
+            cycle++;
+            ChunkOutcome outcome = executeSingleQueryCycle(readConn, activePipeline, destWriteConn, sourceWriteConn,
+                    requiredKeyColumn, progress, true);
+            releaseReadSnapshot(readConn);
+            LOGGER.debug("Completed query cycle #{} (rowsRead={}, rowsProcessed={}, totalMigrated={})",
+                    cycle, outcome.rowsRead, outcome.rowsProcessed, progress.migratedRecords);
+            if (outcome.rowsRead == 0L) {
+                break;
             }
-
-            if (currentBatchCount > 0) {
-                flushAndCommitBatch(activePipeline, context, currentBatchCount, committedBatches + 1);
-                migratedRecords += currentBatchCount;
-                committedBatches++;
-                logProgressIfNeeded(migratedRecords, committedBatches, startNanos, nextProgressThreshold);
+            if (outcome.rowsProcessed == 0L) {
+                LOGGER.warn(
+                        "Query cycle #{} read {} rows but 0 were processed; stopping repeated query loop to avoid an infinite loop.",
+                        cycle, outcome.rowsRead);
+                break;
             }
         }
+    }
 
-        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-        return new MigrationResult(migratedRecords, committedBatches, elapsedMillis);
+    private ChunkOutcome executeSingleQueryCycle(Connection readConn, RecordPipeline activePipeline,
+            Connection destWriteConn, Connection sourceWriteConn, String requiredKeyColumn,
+            MigrationProgress progress, boolean applyChunkLimit) throws SQLException {
+        try (PreparedStatement selectPs = prepareSourceStatement(readConn, applyChunkLimit);
+                ResultSet rs = selectPs.executeQuery()) {
+            return streamResultSet(rs, activePipeline, destWriteConn, sourceWriteConn, requiredKeyColumn, progress);
+        }
+    }
+
+    private PreparedStatement prepareSourceStatement(Connection readConn, boolean applyChunkLimit) throws SQLException {
+        PreparedStatement selectPs = readConn.prepareStatement(
+                config.getSourceQuery(),
+                ResultSet.TYPE_FORWARD_ONLY,
+                ResultSet.CONCUR_READ_ONLY);
+        try {
+            selectPs.setFetchSize(config.getFetchSize());
+            if (applyChunkLimit) {
+                selectPs.setMaxRows(config.getReadChunkSize());
+            }
+            return selectPs;
+        } catch (SQLException | RuntimeException ex) {
+            closeStatementQuietly(selectPs, ex);
+            throw ex;
+        }
+    }
+
+    private ChunkOutcome streamResultSet(ResultSet rs, RecordPipeline activePipeline,
+            Connection destWriteConn, Connection sourceWriteConn, String requiredKeyColumn,
+            MigrationProgress progress) throws SQLException {
+        JdbcBindingHelper.ColumnMapping columnMapping = JdbcBindingHelper.resolveColumnMapping(
+                rs.getMetaData(), requiredKeyColumn);
+        RecordPipelineContext context = RecordPipelineContext.builder()
+                .config(config)
+                .destinationConnection(destWriteConn)
+                .sourceWriteConnection(sourceWriteConn)
+                .columnTypes(columnMapping.getSqlTypes())
+                .batchMode(true)
+                .build();
+
+        long rowsRead = 0L;
+        long rowsProcessed = 0L;
+        int currentBatchCount = 0;
+        while (rs.next()) {
+            rowsRead++;
+            MigrationRecord sourceRecord = JdbcBindingHelper.readRecord(rs, columnMapping);
+            RecordStatus status = activePipeline.process(sourceRecord, context);
+            if (status == RecordStatus.PROCESSED) {
+                rowsProcessed++;
+                currentBatchCount++;
+                if (currentBatchCount >= config.getBatchSize()) {
+                    commitBatchAndTrackProgress(activePipeline, context, currentBatchCount, progress);
+                    currentBatchCount = 0;
+                }
+            }
+        }
+        if (currentBatchCount > 0) {
+            commitBatchAndTrackProgress(activePipeline, context, currentBatchCount, progress);
+        }
+        return new ChunkOutcome(rowsRead, rowsProcessed);
+    }
+
+    private void commitBatchAndTrackProgress(RecordPipeline activePipeline, RecordPipelineContext context,
+            int batchCount, MigrationProgress progress) throws SQLException {
+        flushAndCommitBatch(activePipeline, context, batchCount, progress.committedBatches + 1L);
+        progress.migratedRecords += batchCount;
+        progress.committedBatches++;
+        progress.nextProgressThreshold = logProgressIfNeeded(
+                progress.migratedRecords, progress.committedBatches, progress.startNanos,
+                progress.nextProgressThreshold);
+    }
+
+    private void releaseReadSnapshot(Connection readConn) throws SQLException {
+        if (!readConn.getAutoCommit()) {
+            readConn.rollback();
+        }
+    }
+
+    private void closeStatementQuietly(PreparedStatement stmt, Throwable primaryException) {
+        try {
+            stmt.close();
+        } catch (SQLException closeEx) {
+            primaryException.addSuppressed(closeEx);
+            LOGGER.error("Failed to close JDBC PreparedStatement", closeEx);
+        }
     }
 
     private String resolveRequiredDeleteKey(RecordPipeline activePipeline) {
@@ -290,6 +371,32 @@ public class TableMigrationService {
 
     private static MigrationConfig requireConfig(MigrationConfig config) {
         return Objects.requireNonNull(config, "config must not be null");
+    }
+
+    private static final class MigrationProgress {
+
+        private final long startNanos;
+        private long migratedRecords;
+        private long committedBatches;
+        private long nextProgressThreshold;
+
+        private MigrationProgress(long startNanos, long initialProgressThreshold) {
+            this.startNanos = startNanos;
+            this.nextProgressThreshold = initialProgressThreshold;
+        }
+
+    }
+
+    private static final class ChunkOutcome {
+
+        private final long rowsRead;
+        private final long rowsProcessed;
+
+        private ChunkOutcome(long rowsRead, long rowsProcessed) {
+            this.rowsRead = rowsRead;
+            this.rowsProcessed = rowsProcessed;
+        }
+
     }
 
 }

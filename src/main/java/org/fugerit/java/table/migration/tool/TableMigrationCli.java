@@ -73,7 +73,9 @@ final class TableMigrationCli {
             MigrationConfig.PROP_SHRINK_IGNORE_MESSAGE,
             MigrationConfig.PROP_BATCH_SIZE,
             MigrationConfig.PROP_BATCH_ECHO,
-            MigrationConfig.PROP_FETCH_SIZE)));
+            MigrationConfig.PROP_FETCH_SIZE,
+            MigrationConfig.PROP_READ_QUERY_REPEAT,
+            MigrationConfig.PROP_READ_CHUNK_SIZE)));
 
     private static final Set<String> SYSTEM_CONFIG_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
             MigrationConfig.PROP_CONFIG_FILE,
@@ -393,6 +395,8 @@ final class TableMigrationCli {
                 + "    db.batch.size                 Records per transactional batch (default: 500)" + NL
                 + "    db.batch.echo                 Log progress every N migrated records (0 = disabled, default: 0)" + NL
                 + "    db.fetch.size                 JDBC ResultSet fetch size (default: 500)" + NL
+                + "    db.read.query.repeat          Repeat source query in chunks to avoid ORA-01555 (default: false)" + NL
+                + "    db.read.chunk.size            Max rows per repeated query cycle (default: 10000)" + NL
                 + "  Pipeline Filters:" + NL
                 + "    db.delete.enabled             Delete migrated rows from source (default: true)" + NL
                 + "    db.delete.key                 Key column for source DELETE (default: id)" + NL

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Chunked query repeat mode (`db.read.query.repeat`, default `false`, and `db.read.chunk.size`, default `10000`) with explicit `TYPE_FORWARD_ONLY` / `CONCUR_READ_ONLY` read cursors and per-cycle cursor/snapshot release to prevent Oracle `ORA-01555: snapshot too old` on long-running migrations with source deletion (#3)
 - Configurable `db.shrink.unit` (`bytes`/`byte` default, or `chars`/`char`/`characters` for legacy `String.length()` semantics) and `db.shrink.charset` (default `UTF-8`) properties with CLI option, help text, and documentation support (#1)
 
 ## [1.0.2] - 2026-12-07

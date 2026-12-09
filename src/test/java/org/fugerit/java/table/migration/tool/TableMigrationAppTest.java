@@ -49,6 +49,8 @@ class TableMigrationAppTest {
             assertTrue(capture.out.contains("db.source.query"));
             assertTrue(capture.out.contains("db.target.table"));
             assertTrue(capture.out.contains("db.batch.echo"));
+            assertTrue(capture.out.contains("db.read.query.repeat"));
+            assertTrue(capture.out.contains("db.read.chunk.size"));
             assertTrue(capture.out.contains("db.delete.enabled"));
             assertTrue(capture.out.contains("db.delete.key"));
             assertTrue(capture.out.contains("db.shrink.enabled"));
@@ -87,6 +89,8 @@ class TableMigrationAppTest {
                 new String[] { "--param-file" },
                 new String[] { "--db.batch.size" },
                 new String[] { "--db.batch.echo" },
+                new String[] { "--db.read.query.repeat" },
+                new String[] { "--db.read.chunk.size" },
                 new String[] { "--db.shrink.unit" },
                 new String[] { "--db.shrink.charset" },
                 new String[] { "--init-demo=maybe" },
@@ -128,6 +132,12 @@ class TableMigrationAppTest {
         assertEquals(TableMigrationApp.EXIT_ERROR, badShrinkUnitCapture.exitCode);
         assertTrue(badShrinkUnitCapture.err.contains("Error:"));
         assertTrue(badShrinkUnitCapture.err.contains("Usage:"));
+
+        CliRunCapture badChunkSizeCapture = runCli(
+                new String[] { "--db.read.chunk.size=0", "--init-demo" }, new Properties());
+        assertEquals(TableMigrationApp.EXIT_ERROR, badChunkSizeCapture.exitCode);
+        assertTrue(badChunkSizeCapture.err.contains("Error:"));
+        assertTrue(badChunkSizeCapture.err.contains("Usage:"));
     }
 
     @Test
@@ -163,6 +173,7 @@ class TableMigrationAppTest {
         CliRunCapture capture2 = runCli(
                 new String[] { "--config=" + configFile2.toAbsolutePath(), "--init-demo=true",
                         "--db.batch.size=2", "--db.batch.echo=2",
+                        "--db.read.query.repeat=true", "--db.read.chunk.size=2",
                         "--db.shrink.unit=chars", "--db.shrink.charset=ISO-8859-1" },
                 new Properties());
         assertEquals(TableMigrationApp.EXIT_OK, capture2.exitCode);
@@ -307,6 +318,8 @@ class TableMigrationAppTest {
                 "jdbc:h2:mem:" + dbName + ";MODE=Oracle;DB_CLOSE_DELAY=-1",
                 ArgUtils.getArgString(MigrationConfig.PROP_BATCH_SIZE), "2",
                 ArgUtils.getArgString(MigrationConfig.PROP_BATCH_ECHO), "100000",
+                ArgUtils.getArgString(MigrationConfig.PROP_READ_QUERY_REPEAT), "true",
+                ArgUtils.getArgString(MigrationConfig.PROP_READ_CHUNK_SIZE), "250",
                 ArgUtils.getArgString(MigrationConfig.PROP_SHRINK_UNIT), "chars",
                 ArgUtils.getArgString(MigrationConfig.PROP_SHRINK_CHARSET), "ISO-8859-1",
                 ArgUtils.getArgString(MigrationConfig.PROP_SOURCE_QUERY),
@@ -320,6 +333,8 @@ class TableMigrationAppTest {
 
         assertEquals(2, config.getBatchSize());
         assertEquals(100000L, config.getBatchEcho());
+        assertTrue(config.isReadQueryRepeat());
+        assertEquals(250, config.getReadChunkSize());
         assertEquals(ShrinkUnit.CHARS, config.getShrinkUnit());
         assertEquals(StandardCharsets.ISO_8859_1, config.getShrinkCharset());
         assertEquals(1L, result.getMigratedRecords());

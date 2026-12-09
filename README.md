@@ -82,7 +82,11 @@ Configuration properties are loaded in increasing order of precedence:
 | `db.batch.size` | No | `500` | Number of records per transactional batch (`INSERT` + `DELETE`) |
 | `db.batch.echo` | No | `0` *(disabled)* | Optional progress logging interval: logs a progress line every N migrated records when greater than zero (e.g., `100000`); `0` disables progress logging |
 | `db.fetch.size` | No | `500` | JDBC fetch size on the source `ResultSet` |
+| `db.read.query.repeat` | No | `false` | Enables chunked repeated-query execution (`true`/`1`): executes `db.source.query` in independent `TYPE_FORWARD_ONLY` cycles capped at `db.read.chunk.size` rows and closes the cursor between cycles until `0` rows remain |
+| `db.read.chunk.size` | No | `10000` | Maximum number of rows fetched per query cycle when `db.read.query.repeat=true` (must be greater than zero) |
 | `db.config` | No | *(unset)* | Optional path to an external `.properties` file |
+
+> **Preventing Oracle `ORA-01555: snapshot too old` on large migrations**: When migrating very large tables on Oracle with `db.delete.enabled=true`, keeping a single cursor open across many `DELETE` + `COMMIT` cycles ("fetch across commit") can exhaust undo retention and trigger `ORA-01555`. Enable `db.read.query.repeat=true` (and tune `db.read.chunk.size`, e.g., `10000`) so each chunk closes its `ResultSet`/`PreparedStatement` and releases snapshot resources before starting the next cycle. Note that `db.read.query.repeat` is opt-in: if used with `db.delete.enabled=false`, your `db.source.query` must include a self-filtering `WHERE` clause to avoid an infinite loop.
 
 ### Optional Shrink Filter Parameters (`db.shrink.*`)
 
@@ -144,6 +148,9 @@ db.batch.size=1000
 # Optional: log progress every 100000 migrated records (disabled by default)
 # db.batch.echo=100000
 db.fetch.size=1000
+# Recommended for very large Oracle migrations with db.delete.enabled=true to avoid ORA-01555
+# db.read.query.repeat=true
+# db.read.chunk.size=10000
 ```
 
 ## Build and Execution
