@@ -20,6 +20,7 @@ import java.sql.Statement;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Properties;
@@ -955,6 +956,139 @@ class TableMigrationServiceTest {
         }
     }
 
+    @Test
+    void shouldExecuteSingleForwardOnlyQueryPassWhenReadQueryRepeatIsDisabled() throws Exception {
+        MigrationConfig config = newIsolatedConfigBuilder(5, 50).build();
+        assertFalse(config.isReadQueryRepeat());
+        assertEquals(MigrationConfig.DEFAULT_READ_CHUNK_SIZE, config.getReadChunkSize());
+
+        try (ConnectionFactoryCloseable baseCf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(baseCf, TableMigrationApp.SCHEMA_SCRIPT);
+            insertSyntheticRows(baseCf, 13, false);
+
+            ReadCursorSpy spy = new ReadCursorSpy();
+            ConnectionFactory spyingCf = wrapFirstConnectionWithReadSpy(baseCf, spy);
+
+            TableMigrationService service = new TableMigrationService(config, spyingCf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(13L, result.getMigratedRecords());
+            assertEquals(3L, result.getCommittedBatches());
+            assertEquals(0L, countRows(baseCf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(13L, countRows(baseCf, MigrationQueries.TABLE_HISTORY));
+            assertEquals(1, spy.prepareCalls);
+            assertEquals(1, spy.executeQueryCalls);
+            assertEquals(1, spy.closedStatements);
+            assertEquals(1, spy.closedResultSets);
+            assertEquals(Collections.singletonList(ResultSet.TYPE_FORWARD_ONLY), spy.resultSetTypes);
+            assertEquals(Collections.singletonList(ResultSet.CONCUR_READ_ONLY), spy.resultSetConcurrencies);
+            assertEquals(Collections.singletonList(50), spy.fetchSizes);
+            assertTrue(spy.maxRowsValues.isEmpty(), "setMaxRows must not be invoked when repeat mode is disabled");
+            assertEquals(Collections.singletonList(13), spy.rowsPerCycle);
+        }
+    }
+
+    @Test
+    void shouldMigrateInRepeatedQueryChunksAndStopCleanlyOnEmptyCheck() throws Exception {
+        MigrationConfig config = newIsolatedConfigBuilder(3, 50)
+                .readQueryRepeat(true)
+                .readChunkSize(5)
+                .deleteEnabled(true)
+                .build();
+        assertTrue(config.isReadQueryRepeat());
+        assertEquals(5, config.getReadChunkSize());
+
+        try (ConnectionFactoryCloseable baseCf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(baseCf, TableMigrationApp.SCHEMA_SCRIPT);
+            insertSyntheticRows(baseCf, 13, false);
+
+            ReadCursorSpy spy = new ReadCursorSpy();
+            ConnectionFactory spyingCf = wrapFirstConnectionWithReadSpy(baseCf, spy);
+
+            TableMigrationService service = new TableMigrationService(config, spyingCf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(13L, result.getMigratedRecords());
+            assertEquals(0L, countRows(baseCf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(13L, countRows(baseCf, MigrationQueries.TABLE_HISTORY));
+
+            // 13 rows with chunk size 5 -> 3 non-empty cycles (5 + 5 + 3) + 4th empty termination check (0)
+            assertEquals(4, spy.prepareCalls);
+            assertEquals(4, spy.executeQueryCalls);
+            assertEquals(4, spy.closedStatements);
+            assertEquals(4, spy.closedResultSets);
+            assertEquals(Arrays.asList(5, 5, 3, 0), spy.rowsPerCycle);
+            assertEquals(Arrays.asList(5, 5, 5, 5), spy.maxRowsValues);
+            assertEquals(Arrays.asList(50, 50, 50, 50), spy.fetchSizes);
+            assertEquals(Arrays.asList(
+                    ResultSet.TYPE_FORWARD_ONLY, ResultSet.TYPE_FORWARD_ONLY,
+                    ResultSet.TYPE_FORWARD_ONLY, ResultSet.TYPE_FORWARD_ONLY), spy.resultSetTypes);
+            assertEquals(Arrays.asList(
+                    ResultSet.CONCUR_READ_ONLY, ResultSet.CONCUR_READ_ONLY,
+                    ResultSet.CONCUR_READ_ONLY, ResultSet.CONCUR_READ_ONLY), spy.resultSetConcurrencies);
+        }
+    }
+
+    @Test
+    void shouldOverrideDefaultChunkSizeFromPropertiesAndGuardRepeatWithoutDelete() throws Exception {
+        String dbName = "chunk_override_" + UUID.randomUUID().toString().replace("-", "");
+        Properties overrides = new Properties();
+        overrides.setProperty(MigrationConfig.PROP_DB_URL, "jdbc:h2:mem:" + dbName + ";MODE=Oracle;DB_CLOSE_DELAY=-1");
+        overrides.setProperty(MigrationConfig.PROP_BATCH_SIZE, "4");
+        overrides.setProperty(MigrationConfig.PROP_FETCH_SIZE, "25");
+        overrides.setProperty(MigrationConfig.PROP_READ_QUERY_REPEAT, "true");
+        overrides.setProperty(MigrationConfig.PROP_READ_CHUNK_SIZE, "4");
+
+        MigrationConfig config = MigrationConfig.loadFromClasspath(
+                MigrationConfig.DEFAULT_PROPERTIES_RESOURCE, overrides);
+        assertTrue(config.isReadQueryRepeat());
+        assertEquals(4, config.getReadChunkSize());
+
+        try (ConnectionFactoryCloseable baseCf = createH2ConnectionFactory(config)) {
+            SqlScriptRunner.executeClasspathScript(baseCf, TableMigrationApp.SCHEMA_SCRIPT);
+            insertSyntheticRows(baseCf, 10, false);
+
+            ReadCursorSpy spy = new ReadCursorSpy();
+            ConnectionFactory spyingCf = wrapFirstConnectionWithReadSpy(baseCf, spy);
+
+            TableMigrationService service = new TableMigrationService(config, spyingCf);
+            MigrationResult result = service.migrate();
+
+            assertEquals(10L, result.getMigratedRecords());
+            assertEquals(0L, countRows(baseCf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(10L, countRows(baseCf, MigrationQueries.TABLE_HISTORY));
+            assertEquals(Arrays.asList(4, 4, 2, 0), spy.rowsPerCycle);
+            assertEquals(Arrays.asList(4, 4, 4, 4), spy.maxRowsValues);
+        }
+
+        // Guard test: repeat=true with deleteEnabled=false and all rows skipped must stop after 1 cycle
+        MigrationConfig noDeleteRepeat = newIsolatedConfigBuilder(5, 25)
+                .deleteEnabled(false)
+                .readQueryRepeat(true)
+                .readChunkSize(5)
+                .build();
+        try (ConnectionFactoryCloseable baseCf = createH2ConnectionFactory(noDeleteRepeat)) {
+            SqlScriptRunner.executeClasspathScript(baseCf, TableMigrationApp.SCHEMA_SCRIPT);
+            insertSyntheticRows(baseCf, 3, false);
+
+            ReadCursorSpy spy = new ReadCursorSpy();
+            ConnectionFactory spyingCf = wrapFirstConnectionWithReadSpy(baseCf, spy);
+            RecordPipeline skipAllPipeline = RecordPipeline.builder()
+                    .addFilter((rec, ctx, chain) -> RecordStatus.SKIPPED)
+                    .writer(new JdbcBatchRecordWriter(noDeleteRepeat.getTargetTable()))
+                    .build();
+
+            TableMigrationService service = new TableMigrationService(noDeleteRepeat, spyingCf, null, skipAllPipeline);
+            MigrationResult result = service.migrate();
+
+            assertEquals(0L, result.getMigratedRecords());
+            assertEquals(1, spy.executeQueryCalls);
+            assertEquals(Collections.singletonList(3), spy.rowsPerCycle);
+            assertEquals(3L, countRows(baseCf, MigrationQueries.TABLE_SOURCE));
+            assertEquals(0L, countRows(baseCf, MigrationQueries.TABLE_HISTORY));
+        }
+    }
+
     private void insertSyntheticRows(ConnectionFactory cf, int count, boolean includeExtraPayload)
             throws SQLException, DAOException {
         String sql = includeExtraPayload
@@ -1029,7 +1163,7 @@ class TableMigrationServiceTest {
             if ("prepareStatement".equals(method.getName()) && args != null && args.length > 0
                     && MigrationQueries.DELETE_SOURCE_SQL.equals(args[0])) {
                 PreparedStatement realPs = (PreparedStatement) result;
-                return wrapPreparedStatement(realPs, (psProxy, psMethod, psArgs) -> {
+                return wrapPreparedStatement((psProxy, psMethod, psArgs) -> {
                     if ("executeBatch".equals(psMethod.getName()) && deleteBatchAttempts.incrementAndGet() == 2) {
                         throw new SQLException("Simulated DELETE batch failure on batch #2");
                     }
@@ -1047,7 +1181,7 @@ class TableMigrationServiceTest {
             Object result = invokeUnwrapping(method, target, args);
             if ("prepareStatement".equals(method.getName()) && result instanceof PreparedStatement) {
                 PreparedStatement realPs = (PreparedStatement) result;
-                return wrapPreparedStatement(realPs, (psProxy, psMethod, psArgs) -> {
+                return wrapPreparedStatement((psProxy, psMethod, psArgs) -> {
                     Object psResult = invokeUnwrapping(psMethod, realPs, psArgs);
                     if ("executeBatch".equals(psMethod.getName()) && psResult instanceof int[]) {
                         int[] counts = (int[]) psResult;
@@ -1066,9 +1200,70 @@ class TableMigrationServiceTest {
                 Connection.class.getClassLoader(), new Class<?>[] { Connection.class }, connHandler);
     }
 
-    private PreparedStatement wrapPreparedStatement(PreparedStatement target, InvocationHandler handler) {
+    private PreparedStatement wrapPreparedStatement(InvocationHandler handler) {
         return (PreparedStatement) Proxy.newProxyInstance(
                 PreparedStatement.class.getClassLoader(), new Class<?>[] { PreparedStatement.class }, handler);
+    }
+
+    private ConnectionFactory wrapFirstConnectionWithReadSpy(ConnectionFactory baseCf, ReadCursorSpy spy) {
+        AtomicInteger connCounter = new AtomicInteger(0);
+        return new ConnectionFactoryImpl() {
+            @Override
+            public Connection getConnection() throws DAOException {
+                Connection realConn = baseCf.getConnection();
+                if (connCounter.incrementAndGet() == 1) {
+                    return wrapReadConnectionWithSpy(realConn, spy);
+                }
+                return realConn;
+            }
+        };
+    }
+
+    private Connection wrapReadConnectionWithSpy(Connection target, ReadCursorSpy spy) {
+        InvocationHandler connHandler = (proxy, method, args) -> {
+            Object result = invokeUnwrapping(method, target, args);
+            if ("prepareStatement".equals(method.getName()) && result instanceof PreparedStatement) {
+                spy.prepareCalls++;
+                if (args != null && args.length >= 3 && args[1] instanceof Integer && args[2] instanceof Integer) {
+                    spy.resultSetTypes.add((Integer) args[1]);
+                    spy.resultSetConcurrencies.add((Integer) args[2]);
+                }
+                PreparedStatement realPs = (PreparedStatement) result;
+                return wrapPreparedStatement((psProxy, psMethod, psArgs) -> {
+                    if ("setFetchSize".equals(psMethod.getName()) && psArgs != null && psArgs.length == 1) {
+                        spy.fetchSizes.add((Integer) psArgs[0]);
+                    } else if ("setMaxRows".equals(psMethod.getName()) && psArgs != null && psArgs.length == 1) {
+                        spy.maxRowsValues.add((Integer) psArgs[0]);
+                    } else if ("close".equals(psMethod.getName())) {
+                        spy.closedStatements++;
+                    }
+                    Object psResult = invokeUnwrapping(psMethod, realPs, psArgs);
+                    if ("executeQuery".equals(psMethod.getName()) && psResult instanceof ResultSet) {
+                        spy.executeQueryCalls++;
+                        int cycleIdx = spy.rowsPerCycle.size();
+                        spy.rowsPerCycle.add(0);
+                        ResultSet realRs = (ResultSet) psResult;
+                        return Proxy.newProxyInstance(
+                                ResultSet.class.getClassLoader(),
+                                new Class<?>[] { ResultSet.class },
+                                (rsProxy, rsMethod, rsArgs) -> {
+                                    if ("close".equals(rsMethod.getName())) {
+                                        spy.closedResultSets++;
+                                    }
+                                    Object rsResult = invokeUnwrapping(rsMethod, realRs, rsArgs);
+                                    if ("next".equals(rsMethod.getName()) && Boolean.TRUE.equals(rsResult)) {
+                                        spy.rowsPerCycle.set(cycleIdx, spy.rowsPerCycle.get(cycleIdx) + 1);
+                                    }
+                                    return rsResult;
+                                });
+                    }
+                    return psResult;
+                });
+            }
+            return result;
+        };
+        return (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(), new Class<?>[] { Connection.class }, connHandler);
     }
 
     private Object invokeUnwrapping(Method method, Object target, Object[] args) throws Throwable {
@@ -1077,6 +1272,20 @@ class TableMigrationServiceTest {
         } catch (InvocationTargetException ex) {
             throw ex.getTargetException();
         }
+    }
+
+    private static final class ReadCursorSpy {
+
+        private int prepareCalls;
+        private int executeQueryCalls;
+        private int closedStatements;
+        private int closedResultSets;
+        private final List<Integer> resultSetTypes = new ArrayList<>();
+        private final List<Integer> resultSetConcurrencies = new ArrayList<>();
+        private final List<Integer> fetchSizes = new ArrayList<>();
+        private final List<Integer> maxRowsValues = new ArrayList<>();
+        private final List<Integer> rowsPerCycle = new ArrayList<>();
+
     }
 
 }

@@ -65,6 +65,8 @@ public final class MigrationConfig {
     public static final String PROP_BATCH_SIZE = "db.batch.size";
     public static final String PROP_BATCH_ECHO = "db.batch.echo";
     public static final String PROP_FETCH_SIZE = "db.fetch.size";
+    public static final String PROP_READ_QUERY_REPEAT = "db.read.query.repeat";
+    public static final String PROP_READ_CHUNK_SIZE = "db.read.chunk.size";
 
     public static final String DEFAULT_CF_MODE = ConnectionFactoryImpl.PROP_CF_MODE_DC;
     public static final String DEFAULT_H2_URL = "jdbc:h2:mem:migration_db;MODE=Oracle;DB_CLOSE_DELAY=-1";
@@ -83,6 +85,8 @@ public final class MigrationConfig {
     public static final int DEFAULT_BATCH_SIZE = 500;
     public static final long DEFAULT_BATCH_ECHO = 0L;
     public static final int DEFAULT_FETCH_SIZE = 500;
+    public static final boolean DEFAULT_READ_QUERY_REPEAT = false;
+    public static final int DEFAULT_READ_CHUNK_SIZE = 10000;
 
     private static final String MSG_NO_SOURCE_DATASOURCE = "No internal datasource configured; supply an external ConnectionFactory";
 
@@ -97,6 +101,8 @@ public final class MigrationConfig {
     private final int batchSize;
     private final long batchEcho;
     private final int fetchSize;
+    private final boolean readQueryRepeat;
+    private final int readChunkSize;
 
     private MigrationConfig(Builder builder) {
         this.sourceDataSource = builder.externalDataSources ? null : builder.buildSourceDataSource();
@@ -110,6 +116,8 @@ public final class MigrationConfig {
         this.batchSize = requirePositive(builder.batchSize, "batchSize");
         this.batchEcho = requireNonNegative(builder.batchEcho, "batchEcho");
         this.fetchSize = requirePositive(builder.fetchSize, "fetchSize");
+        this.readQueryRepeat = builder.readQueryRepeat;
+        this.readChunkSize = requirePositive(builder.readChunkSize, "readChunkSize");
     }
 
     public static Builder builder() {
@@ -371,6 +379,14 @@ public final class MigrationConfig {
         return fetchSize;
     }
 
+    public boolean isReadQueryRepeat() {
+        return readQueryRepeat;
+    }
+
+    public int getReadChunkSize() {
+        return readChunkSize;
+    }
+
     private DataSourceConfig requireSourceDataSource() {
         if (sourceDataSource == null) {
             throw new IllegalStateException(MSG_NO_SOURCE_DATASOURCE);
@@ -392,6 +408,8 @@ public final class MigrationConfig {
         int batch = resolveInt(base, overrides, PROP_BATCH_SIZE, DEFAULT_BATCH_SIZE);
         long batchEchoVal = resolveLong(base, overrides, PROP_BATCH_ECHO, DEFAULT_BATCH_ECHO);
         int fetch = resolveInt(base, overrides, PROP_FETCH_SIZE, DEFAULT_FETCH_SIZE);
+        boolean queryRepeat = resolveBoolean(base, overrides, PROP_READ_QUERY_REPEAT, DEFAULT_READ_QUERY_REPEAT);
+        int chunkSize = resolveInt(base, overrides, PROP_READ_CHUNK_SIZE, DEFAULT_READ_CHUNK_SIZE);
         configBuilder
                 .sourceQuery(query)
                 .targetTable(targetTbl)
@@ -400,7 +418,9 @@ public final class MigrationConfig {
                 .shrinkConfig(shrink)
                 .batchSize(batch)
                 .batchEcho(batchEchoVal)
-                .fetchSize(fetch);
+                .fetchSize(fetch)
+                .readQueryRepeat(queryRepeat)
+                .readChunkSize(chunkSize);
         if (sourceTbl != null) {
             configBuilder.sourceTable(sourceTbl);
         }
@@ -643,6 +663,8 @@ public final class MigrationConfig {
         private int batchSize = DEFAULT_BATCH_SIZE;
         private long batchEcho = DEFAULT_BATCH_ECHO;
         private int fetchSize = DEFAULT_FETCH_SIZE;
+        private boolean readQueryRepeat = DEFAULT_READ_QUERY_REPEAT;
+        private int readChunkSize = DEFAULT_READ_CHUNK_SIZE;
 
         private Builder() {
         }
@@ -828,6 +850,16 @@ public final class MigrationConfig {
 
         public Builder fetchSize(int fetchSize) {
             this.fetchSize = fetchSize;
+            return this;
+        }
+
+        public Builder readQueryRepeat(boolean readQueryRepeat) {
+            this.readQueryRepeat = readQueryRepeat;
+            return this;
+        }
+
+        public Builder readChunkSize(int readChunkSize) {
+            this.readChunkSize = readChunkSize;
             return this;
         }
 

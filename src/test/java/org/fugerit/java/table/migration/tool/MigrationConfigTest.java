@@ -54,6 +54,9 @@ class MigrationConfigTest {
         assertEquals(0L, config.getBatchEcho());
         assertFalse(config.isBatchEchoEnabled());
         assertEquals(500, config.getFetchSize());
+        assertFalse(config.isReadQueryRepeat());
+        assertEquals(MigrationConfig.DEFAULT_READ_CHUNK_SIZE, config.getReadChunkSize());
+        assertEquals(10000, config.getReadChunkSize());
 
         Properties cfProps = config.toConnectionFactoryProperties();
         assertEquals("DC", cfProps.getProperty(ConnectionFactoryImpl.PROP_CF_MODE));
@@ -90,6 +93,8 @@ class MigrationConfigTest {
         overrides.setProperty(MigrationConfig.PROP_BATCH_SIZE, "1000");
         overrides.setProperty(MigrationConfig.PROP_BATCH_ECHO, "100000");
         overrides.setProperty(MigrationConfig.PROP_FETCH_SIZE, "250");
+        overrides.setProperty(MigrationConfig.PROP_READ_QUERY_REPEAT, "true");
+        overrides.setProperty(MigrationConfig.PROP_READ_CHUNK_SIZE, "2500");
 
         MigrationConfig config = MigrationConfig.loadFromClasspath(
                 MigrationConfig.DEFAULT_PROPERTIES_RESOURCE, overrides);
@@ -108,6 +113,8 @@ class MigrationConfigTest {
         assertEquals(100000L, config.getBatchEcho());
         assertTrue(config.isBatchEchoEnabled());
         assertEquals(250, config.getFetchSize());
+        assertTrue(config.isReadQueryRepeat());
+        assertEquals(2500, config.getReadChunkSize());
     }
 
     @Test
@@ -354,6 +361,8 @@ class MigrationConfigTest {
         assertThrows(IllegalArgumentException.class, () -> MigrationConfig.builder().batchSize(-10).build());
         assertThrows(IllegalArgumentException.class, () -> MigrationConfig.builder().batchEcho(-1L).build());
         assertThrows(IllegalArgumentException.class, () -> MigrationConfig.builder().fetchSize(0).build());
+        assertThrows(IllegalArgumentException.class, () -> MigrationConfig.builder().readChunkSize(0).build());
+        assertThrows(IllegalArgumentException.class, () -> MigrationConfig.builder().readChunkSize(-100).build());
         assertThrows(IllegalArgumentException.class, () -> MigrationConfig.builder().jdbcUrl("  ").build());
         assertThrows(IllegalArgumentException.class, () -> MigrationConfig.builder().driverClassName("  ").build());
         assertThrows(IllegalArgumentException.class, () -> MigrationConfig.builder().sourceQuery("  ").build());
@@ -371,6 +380,11 @@ class MigrationConfigTest {
         negativeEcho.setProperty(MigrationConfig.PROP_BATCH_ECHO, "-5");
         assertThrows(IllegalArgumentException.class,
                 () -> MigrationConfig.fromProperties(new Properties(), negativeEcho));
+
+        Properties invalidChunkSize = new Properties();
+        invalidChunkSize.setProperty(MigrationConfig.PROP_READ_CHUNK_SIZE, "0");
+        assertThrows(IllegalArgumentException.class,
+                () -> MigrationConfig.fromProperties(new Properties(), invalidChunkSize));
     }
 
     @Test
